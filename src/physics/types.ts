@@ -24,11 +24,38 @@ export interface TemperatureProfileResult {
   rt: number;
 }
 
+/**
+ * A single interface inside the wall assembly where T_interface < T_dewpoint.
+ * marginC is negative — its absolute value tells you how far below dew point.
+ */
+export interface RiskZone {
+  /** Index into the temperatures array (1 = inner surface, 2+ = layer interfaces). */
+  interfaceIndex: number;
+  /** Actual temperature at this interface (°C). */
+  temperatureC: number;
+  /** Indoor dew point used for comparison (°C). */
+  dewPointC: number;
+  /** temperatureC − dewPointC. Negative means condensation risk. */
+  marginC: number;
+}
+
+export interface HygieneResult {
+  /** Dew point of indoor air calculated from T_in and indoor RH (°C). */
+  dewPointC: number;
+  /** All interfaces where condensation risk was detected. Empty = safe. */
+  riskZones: RiskZone[];
+  /** True only when no risk zones are found. */
+  isHygieneSafe: boolean;
+}
+
 export interface WinterHealthResult {
   rt: number;
   rtWithinBand: boolean;
   innerSurfaceTemp: number;
   comfortCheck: boolean;
+  /** Indoor dew point and interstitial condensation risk across every interface. */
+  hygiene: HygieneResult;
+  /** True only when rtWithinBand, comfortCheck, AND isHygieneSafe are all true. */
   compliant: boolean;
 }
 

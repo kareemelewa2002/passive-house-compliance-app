@@ -1,4 +1,8 @@
-import { R_SE_WALL_VERTICAL, R_SI_WALL_VERTICAL } from "./constants";
+import {
+  R_SE_WALL_VERTICAL,
+  R_SI_WALL_VERTICAL,
+  TEMPERATURE_PROFILE_TOLERANCE_C,
+} from "./constants";
 import { LayerThermalRow } from "./types";
 
 export interface PartHeatLossCoefficients {
@@ -38,7 +42,7 @@ export function interfaceTemperaturesFromSeries(
   }
 
   const last = temperatures[temperatures.length - 1]!;
-  if (Math.abs(last - tout) > 1e-6) {
+  if (Math.abs(last - tout) > TEMPERATURE_PROFILE_TOLERANCE_C) {
     throw new Error("Internal error: profile does not close to T_out.");
   }
 

@@ -1,10 +1,13 @@
 import {
+  DEFAULT_INDOOR_RH_PCT,
+  HEAT_ACCUMULATION_PER_K_DELTA_T,
   INNER_SURFACE_COMFORT_MIN_C,
   PASSIVE_RT_MAX,
   PASSIVE_RT_MIN,
   SUMMER_LAG_MIN_HOURS,
   SUMMER_MASS_MIN_J_PER_M2K,
 } from "./constants";
+import { checkCondensationRisk } from "./hygrothermal";
 import {
   calculateHeatAccumulation,
   calculatePartPerformance,
@@ -13,19 +16,28 @@ import {
   fetchOrderedLayerRows,
   isInsulationExteriorToStructuralMass,
 } from "./layers";
-import { DatabaseClient, FullYearPartStatus, SummerHealthResult, WinterHealthResult } from "./types";
+import {
+  DatabaseClient,
+  FullYearPartStatus,
+  SummerHealthResult,
+  WinterHealthResult,
+} from "./types";
 
 export async function getWinterHealth(
   partId: number,
   db: DatabaseClient,
   tin: number,
-  tout: number
+  tout: number,
+  rhIn: number = DEFAULT_INDOOR_RH_PCT
 ): Promise<WinterHealthResult> {
   if (!Number.isInteger(partId) || partId <= 0) {
     throw new Error("partId must be a positive integer.");
   }
   if (!Number.isFinite(tin) || !Number.isFinite(tout)) {
     throw new Error("Tin and Tout must be finite numbers (°C).");
+  }
+  if (!Number.isFinite(rhIn) || rhIn <= 0 || rhIn > 100) {
+    throw new Error("rhIn must be between 0 (exclusive) and 100 (%).");
   }
 
   const perf = await calculatePartPerformance(partId, db);
@@ -34,13 +46,15 @@ export async function getWinterHealth(
   const rtWithinBand = perf.rt >= PASSIVE_RT_MIN && perf.rt <= PASSIVE_RT_MAX;
   const innerSurfaceTemp = profile.temperatures[1]!;
   const comfortCheck = innerSurfaceTemp > INNER_SURFACE_COMFORT_MIN_C;
+  const hygiene = checkCondensationRisk(profile, rhIn);
 
   return {
     rt: perf.rt,
     rtWithinBand,
     innerSurfaceTemp,
     comfortCheck,
-    compliant: rtWithinBand && comfortCheck,
+    hygiene,
+    compliant: rtWithinBand && comfortCheck && hygiene.isHygieneSafe,
   };
 }
 
@@ -58,7 +72,11 @@ export async function getSummerHealth(
   }
 
   const lag = await calculateThermalLag(partId, db, tin, tout);
-  const massPerK = await calculateHeatAccumulation(partId, db, 1);
+  const massPerK = await calculateHeatAccumulation(
+    partId,
+    db,
+    HEAT_ACCUMULATION_PER_K_DELTA_T
+  );
   const rows = await fetchOrderedLayerRows(partId, db);
   const isInsulationOptimized = isInsulationExteriorToStructuralMass(rows);
 

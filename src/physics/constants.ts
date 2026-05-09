@@ -20,3 +20,36 @@ export const SUMMER_MASS_MIN_J_PER_M2K = 60_000;
  * Used for insulation placement heuristic.
  */
 export const STRUCTURAL_MASS_DENSITY_THRESHOLD_KG_M3 = 800;
+
+/**
+ * ΔT used to express heat accumulation per Kelvin (J/m²·K).
+ * Multiplying Q = ρ·c·d·ΔT by ΔT = 1 K normalizes the result to a per-K basis.
+ */
+export const HEAT_ACCUMULATION_PER_K_DELTA_T = 1;
+
+/** Seconds in one hour, used to convert q-derived τ from seconds to hours. */
+export const SECONDS_PER_HOUR = 3600;
+
+/**
+ * Floating-point tolerance for verifying that the temperature profile
+ * exits at exactly T_out after summing all proportional drops.
+ */
+export const TEMPERATURE_PROFILE_TOLERANCE_C = 1e-6;
+
+// ---------------------------------------------------------------------------
+// Magnus–Tetens formula: P_sat = 610.94 * exp(a * T / (T + b))
+// Coefficients from the improved Magnus formula (Alduchov & Eskridge 1996).
+// Valid range: −40 °C to +60 °C.
+// ---------------------------------------------------------------------------
+
+/** Magnus coefficient a — dimensionless. */
+export const MAGNUS_A = 17.625;
+
+/** Magnus coefficient b — units: °C. */
+export const MAGNUS_B = 243.04;
+
+/** Base saturation vapor pressure at 0 °C (Pa). */
+export const MAGNUS_BASE_PA = 610.94;
+
+/** Default indoor relative humidity (%) used when no project value is set. */
+export const DEFAULT_INDOOR_RH_PCT = 50.0;

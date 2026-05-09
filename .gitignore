@@ -1,0 +1,19 @@
+# macOS
+.DS_Store
+
+# Aider (legacy tooling - manual code only project)
+.aider*
+
+# Node / TS build artifacts
+node_modules/
+dist/
+build/
+*.log
+
+# IDE / editor
+.vscode/
+.idea/
+
+# Local env
+.env
+.env.*

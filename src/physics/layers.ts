@@ -1,4 +1,9 @@
-import { R_SE_WALL_VERTICAL, R_SI_WALL_VERTICAL, STRUCTURAL_MASS_DENSITY_THRESHOLD_KG_M3 } from "./constants";
+import {
+  R_SE_WALL_VERTICAL,
+  R_SI_WALL_VERTICAL,
+  SECONDS_PER_HOUR,
+  STRUCTURAL_MASS_DENSITY_THRESHOLD_KG_M3,
+} from "./constants";
 import { interfaceTemperaturesFromSeries, resistanceSeriesFromLayers } from "./core";
 import {
   DatabaseClient,
@@ -234,7 +239,7 @@ export async function calculateThermalLag(
 
   const accumulation = await calculateHeatAccumulation(partId, db, deltaTAbs);
   const qJPerM2 = Math.abs(accumulation.qTotalJPerM2);
-  const tauHours = qJPerM2 / heatFluxWPerM2 / 3600;
+  const tauHours = qJPerM2 / heatFluxWPerM2 / SECONDS_PER_HOUR;
 
   return { qJPerM2, heatFluxWPerM2, tauHours };
 }

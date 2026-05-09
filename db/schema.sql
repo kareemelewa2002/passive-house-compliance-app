@@ -5,13 +5,26 @@ CREATE TABLE IF NOT EXISTS materials (
   name TEXT NOT NULL UNIQUE,
   lambda_w_mk REAL NOT NULL CHECK (lambda_w_mk > 0),
   density_kg_m3 REAL NOT NULL CHECK (density_kg_m3 > 0),
-  specific_heat_j_kgk REAL NOT NULL CHECK (specific_heat_j_kgk > 0)
+  specific_heat_j_kgk REAL NOT NULL CHECK (specific_heat_j_kgk > 0),
+  -- Vapor diffusion resistance factor (dimensionless). NULL = unknown.
+  -- Required for the future Glaser Method (EN ISO 13788) interstitial
+  -- condensation analysis. μ = 1 means no resistance (e.g. mineral wool);
+  -- higher values indicate stronger vapor barriers (e.g. PE foil μ ≈ 100 000).
+  vapor_diffusion_resistance_mu REAL CHECK (
+    vapor_diffusion_resistance_mu IS NULL
+    OR vapor_diffusion_resistance_mu >= 1
+  )
 );
 
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
-  description TEXT
+  description TEXT,
+  -- Indoor relative humidity (%) used for dew-point and condensation checks.
+  -- Defaults to 50 % (typical temperate climate office/residential).
+  indoor_rh_pct REAL NOT NULL DEFAULT 50.0 CHECK (
+    indoor_rh_pct > 0 AND indoor_rh_pct <= 100
+  )
 );
 
 CREATE TABLE IF NOT EXISTS construction_parts (
@@ -19,6 +32,10 @@ CREATE TABLE IF NOT EXISTS construction_parts (
   project_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   surface_area_m2 REAL NOT NULL CHECK (surface_area_m2 > 0),
+  orientation_deg REAL CHECK (
+    orientation_deg IS NULL
+    OR (orientation_deg >= 0 AND orientation_deg < 360)
+  ),
   FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE,
   UNIQUE (project_id, name)
 );
