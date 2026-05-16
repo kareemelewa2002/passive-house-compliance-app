@@ -126,9 +126,21 @@ export async function calculateLayerResistance(
   return thickness / row.lambda_w_mk;
 }
 
+interface PartWindowRow {
+  surface_area_m2: number;
+  u_glazing: number | null;
+  u_frame: number | null;
+  psi_spacer: number | null;
+  g_value: number | null;
+  frame_fraction: number | null;
+}
+
 /**
  * R_T = R_si + Σ(d_i / λ_i) + R_se
  * U = 1 / R_T
+ *
+ * When the part has a linked window_typology_id, returns the composite
+ * whole-window Uw via the ISO 10077 inline formula instead of the layer path.
  */
 export async function calculatePartPerformance(
   partId: number,
@@ -136,6 +148,47 @@ export async function calculatePartPerformance(
 ): Promise<PartPerformance> {
   if (!Number.isInteger(partId) || partId <= 0) {
     throw new Error("partId must be a positive integer.");
+  }
+
+  // Check for a linked window typology before the layer path.
+  const partRow = await db.get<PartWindowRow>(
+    `SELECT cp.surface_area_m2,
+            wt.u_glazing, wt.u_frame, wt.psi_spacer, wt.g_value, wt.frame_fraction
+     FROM construction_parts cp
+     LEFT JOIN window_typologies wt ON wt.id = cp.window_typology_id
+     WHERE cp.id = ?`,
+    [partId]
+  );
+
+  if (
+    partRow &&
+    partRow.u_glazing !== null &&
+    partRow.u_frame !== null &&
+    partRow.psi_spacer !== null &&
+    partRow.frame_fraction !== null
+  ) {
+    const areaM2 = partRow.surface_area_m2;
+    if (areaM2 <= 0) {
+      throw new Error(`Window area must be positive for part ${partId}.`);
+    }
+    // Inline window Uw computation (avoids circular import with solar.ts)
+    const lSpacerM = 4 * Math.sqrt(areaM2);
+    const uw =
+      (1 - partRow.frame_fraction) * partRow.u_glazing +
+      partRow.frame_fraction * partRow.u_frame +
+      (partRow.psi_spacer * lSpacerM) / areaM2;
+
+    if (!Number.isFinite(uw) || uw <= 0) {
+      throw new Error(`Computed window Uw is invalid for part ${partId}.`);
+    }
+
+    return {
+      rt: 1 / uw,
+      uValue: uw,
+      r_si: 0,
+      r_se: 0,
+      rLayers: 1 / uw,
+    };
   }
 
   const rows = await fetchOrderedLayerRows(partId, db);

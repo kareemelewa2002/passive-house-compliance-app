@@ -53,3 +53,9 @@ export const MAGNUS_BASE_PA = 610.94;
 
 /** Default indoor relative humidity (%) used when no project value is set. */
 export const DEFAULT_INDOOR_RH_PCT = 50.0;
+
+/**
+ * Orientation convention: 0° = North, 90° = East, 180° = South, 270° = West.
+ * Used by the trigonometric directional irradiance interpolation engine.
+ */
+export const ORIENTATION_NORTH_DEG = 0;

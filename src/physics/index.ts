@@ -3,5 +3,7 @@ export * from "./types";
 export * from "./core";
 export * from "./layers";
 export * from "./hygrothermal";
+export * from "./visualization";
+export * from "./solar";
 export * from "./compliance";
 export * from "./project";

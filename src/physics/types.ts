@@ -113,3 +113,59 @@ export interface ProjectTotalLossResult {
   totalWattsAbs: number;
   parts: ProjectPartLossBreakdown[];
 }
+
+export interface TemperatureProfileChartNode {
+  cumulativeR: number;
+  interfaceTemperature: number;
+  indoorDewPoint: number;
+  comfortThreshold: number;
+}
+
+export interface WallSectionLayer {
+  layerId: number;
+  materialName: string;
+  thicknessMm: number;
+  colorHex: string | null;
+  orderIndex: number;
+}
+
+/** Row returned by a window_typologies query. */
+export interface WindowTypologyRow {
+  id: number;
+  name: string;
+  uGlazing: number;
+  uFrame: number;
+  psiSpacer: number;
+  gValue: number;
+  frameFraction: number;
+}
+
+/** Monthly climate row from climate_monthly_data joined with climate_zones. */
+export interface ClimateMonthlyRow {
+  climateZoneId: number;
+  monthIndex: number;
+  avgTout: number;
+  irradianceNorth: number;
+  irradianceEast: number;
+  irradianceSouth: number;
+  irradianceWest: number;
+  irradianceHorizontal: number;
+}
+
+/** Result of the composite window U-value calculation. */
+export interface WindowPerformance {
+  /** Composite whole-window U-value (W/m²·K). */
+  uw: number;
+  /** Spacer perimeter length used (m). */
+  lSpacerM: number;
+}
+
+/** Result of the solar heat gain calculation for a part. */
+export interface SolarHeatGainResult {
+  /** Incident solar irradiance on the facade (W/m²). */
+  iIncidentWPerM2: number;
+  /** Net instantaneous solar power entering through the window (W). */
+  qSolarW: number;
+  /** True when the part is opaque (qSolarW will be 0). */
+  isOpaque: boolean;
+}

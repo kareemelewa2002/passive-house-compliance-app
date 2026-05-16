@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS materials (
   vapor_diffusion_resistance_mu REAL CHECK (
     vapor_diffusion_resistance_mu IS NULL
     OR vapor_diffusion_resistance_mu >= 1
-  )
+  ),
+  -- Hex color string (e.g. '#FFCC80') used for UI layer rendering. NULL = no color assigned.
+  color_hex TEXT
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -72,3 +74,48 @@ CREATE INDEX IF NOT EXISTS idx_layers_part_order
 
 CREATE INDEX IF NOT EXISTS idx_part_bridges_part
   ON part_thermal_bridges (part_id);
+
+CREATE TABLE IF NOT EXISTS window_typologies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  -- Ug: Center-of-glass thermal transmittance (W/m²·K)
+  u_glazing REAL NOT NULL CHECK (u_glazing > 0),
+  -- Uf: Frame thermal transmittance (W/m²·K)
+  u_frame REAL NOT NULL CHECK (u_frame > 0),
+  -- ψg: Linear thermal bridge coefficient of glass spacer rim (W/m·K)
+  psi_spacer REAL NOT NULL CHECK (psi_spacer >= 0),
+  -- SHGC / Solar Heat Gain Coefficient (dimensionless, 0–1)
+  g_value REAL NOT NULL CHECK (g_value BETWEEN 0.0 AND 1.0),
+  -- ff: Frame area fraction (dimensionless, 0–1)
+  frame_fraction REAL NOT NULL CHECK (frame_fraction BETWEEN 0.0 AND 1.0)
+);
+
+CREATE TABLE IF NOT EXISTS climate_zones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  -- Extreme low design temperature for steady-state winter checks (°C)
+  design_winter_tout REAL NOT NULL,
+  -- Extreme high design temperature for summer checks (°C)
+  design_summer_tout REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS climate_monthly_data (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  climate_zone_id INTEGER NOT NULL,
+  -- 0 = January … 11 = December
+  month_index INTEGER NOT NULL CHECK (month_index BETWEEN 0 AND 11),
+  avg_tout REAL NOT NULL,
+  irradiance_north REAL NOT NULL CHECK (irradiance_north >= 0),
+  irradiance_east REAL NOT NULL CHECK (irradiance_east >= 0),
+  irradiance_south REAL NOT NULL CHECK (irradiance_south >= 0),
+  irradiance_west REAL NOT NULL CHECK (irradiance_west >= 0),
+  irradiance_horizontal REAL NOT NULL CHECK (irradiance_horizontal >= 0),
+  FOREIGN KEY (climate_zone_id) REFERENCES climate_zones (id) ON DELETE CASCADE,
+  UNIQUE (climate_zone_id, month_index)
+);
+
+ALTER TABLE projects ADD COLUMN climate_zone_id INTEGER REFERENCES climate_zones (id);
+ALTER TABLE construction_parts ADD COLUMN window_typology_id INTEGER REFERENCES window_typologies (id);
+
+CREATE INDEX IF NOT EXISTS idx_climate_monthly_zone
+  ON climate_monthly_data (climate_zone_id, month_index);

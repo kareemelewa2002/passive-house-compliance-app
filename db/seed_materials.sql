@@ -20,3 +20,15 @@ ON CONFLICT(id) DO UPDATE SET
   lambda_w_mk = excluded.lambda_w_mk,
   density_kg_m3 = excluded.density_kg_m3,
   specific_heat_j_kgk = excluded.specific_heat_j_kgk;
+
+-- Assign default UI hex colors for wall-section rendering.
+UPDATE materials SET color_hex = '#FFF9C4' WHERE name = 'Insulation (Mineral Wool)';
+UPDATE materials SET color_hex = '#E3F2FD' WHERE name = 'Polystyrene Foam';
+UPDATE materials SET color_hex = '#B0BEC5' WHERE name = 'Concrete';
+UPDATE materials SET color_hex = '#FFCCBC' WHERE name = 'Brickwork';
+UPDATE materials SET color_hex = '#F5F5F5' WHERE name = 'Sand-lime Brick';
+UPDATE materials SET color_hex = '#FFCC80' WHERE name = 'Wood (Softwood)';
+UPDATE materials SET color_hex = '#B3E5FC' WHERE name = 'Glass (Standard)';
+UPDATE materials SET color_hex = '#F0F4C3' WHERE name = 'Plaster Layer';
+UPDATE materials SET color_hex = '#CFD8DC' WHERE name = 'Aerated Concrete';
+UPDATE materials SET color_hex = '#D7CCC8' WHERE name = 'Chipboard';
