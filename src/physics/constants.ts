@@ -59,3 +59,34 @@ export const DEFAULT_INDOOR_RH_PCT = 50.0;
  * Used by the trigonometric directional irradiance interpolation engine.
  */
 export const ORIENTATION_NORTH_DEG = 0;
+
+// ---------------------------------------------------------------------------
+// Annual Energy Balance — EN ISO 13790 constants
+// ---------------------------------------------------------------------------
+
+/** Air volumetric heat capacity (Wh/m³·K). Used in ventilation loss: Hv = V·n·0.33·(1−ηHRV). */
+export const AIR_HEAT_CAPACITY_WH_M3K = 0.33;
+
+/** Indoor reference temperature for heating season calculations (°C). */
+export const HEATING_REFERENCE_TEMP_C = 20.0;
+
+/** Passive House specific heating demand threshold (kWh/m²·a). */
+export const PASSIVE_HOUSE_HEATING_DEMAND_THRESHOLD_KWH_M2A = 15.0;
+
+/**
+ * Standard days per month (non-leap year).
+ * Index 0 = January, index 11 = December.
+ */
+export const DAYS_PER_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+/** Hours per day. */
+export const HOURS_PER_DAY = 24;
+
+/** Watt-hours per kilowatt-hour. */
+export const WH_PER_KWH = 1000;
+
+/** Default indoor cooling setpoint temperature (°C). */
+export const COOLING_SETPOINT_C = 25.0;
+
+/** Passive House specific cooling demand threshold (kWh/m²·a). */
+export const PASSIVE_HOUSE_COOLING_DEMAND_THRESHOLD_KWH_M2A = 15.0;

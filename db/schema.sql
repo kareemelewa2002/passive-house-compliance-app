@@ -119,3 +119,10 @@ ALTER TABLE construction_parts ADD COLUMN window_typology_id INTEGER REFERENCES 
 
 CREATE INDEX IF NOT EXISTS idx_climate_monthly_zone
   ON climate_monthly_data (climate_zone_id, month_index);
+
+ALTER TABLE projects ADD COLUMN treated_floor_area_m2 REAL NOT NULL DEFAULT 100.0;
+ALTER TABLE projects ADD COLUMN interior_volume_m3 REAL NOT NULL DEFAULT 250.0;
+ALTER TABLE projects ADD COLUMN ventilation_ach REAL NOT NULL DEFAULT 0.3 CHECK (ventilation_ach > 0);
+ALTER TABLE projects ADD COLUMN hrv_efficiency REAL NOT NULL DEFAULT 0.85 CHECK (hrv_efficiency BETWEEN 0.0 AND 1.0);
+ALTER TABLE projects ADD COLUMN internal_heat_gains_w_m2 REAL NOT NULL DEFAULT 2.1 CHECK (internal_heat_gains_w_m2 >= 0);
+ALTER TABLE projects ADD COLUMN cooling_setpoint_c REAL NOT NULL DEFAULT 25.0;

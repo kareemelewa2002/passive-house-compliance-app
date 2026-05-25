@@ -59,3 +59,22 @@ INSERT OR IGNORE INTO climate_monthly_data
 VALUES
 (6, 0, 26.5, 40.0, 160.0, 150.0, 160.0, 260.0),
 (6, 6, 27.4, 60.0, 175.0, 135.0, 175.0, 280.0);
+
+-- ==========================================
+-- SEED DEMO PROJECT (Annual Balance Validation)
+-- ==========================================
+INSERT OR IGNORE INTO projects
+  (name, description, indoor_rh_pct, climate_zone_id,
+   treated_floor_area_m2, interior_volume_m3,
+   ventilation_ach, hrv_efficiency, internal_heat_gains_w_m2)
+VALUES (
+  'Demo Passive House - Central Europe',
+  'Reference project for annual balance validation. 150 m² TFA, Würzburg climate.',
+  50.0,
+  2,       -- Central Europe - Würzburg
+  150.0,   -- TFA
+  375.0,   -- Volume (2.5m ceiling height × 150 m²)
+  0.3,     -- ACH
+  0.85,    -- HRV efficiency
+  2.1      -- Internal gains W/m²
+);

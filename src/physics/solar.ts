@@ -108,8 +108,8 @@ export function calculateWindowUw(
  *
  * Convention: 0° = North, 90° = East, 180° = South, 270° = West.
  *
- * cos(θ) ≥ 0  → south-bias component  = cos(θ)·IS
- * cos(θ) < 0  → north-bias component  = |cos(θ)|·IN
+ * cos(θ) ≥ 0  → north-bias component  = cos(θ)·IN
+ * cos(θ) < 0  → south-bias component  = |cos(θ)|·IS
  * sin(θ) ≥ 0  → east-bias component   = sin(θ)·IE
  * sin(θ) < 0  → west-bias component   = |sin(θ)|·IW
  *
@@ -134,7 +134,7 @@ export function resolveIncidentIrradiance(
   const sinT = Math.sin(thetaRad);
 
   const verticalComponent =
-    (cosT >= 0 ? cosT * climate.irradianceSouth : Math.abs(cosT) * climate.irradianceNorth) +
+    (cosT >= 0 ? Math.abs(cosT) * climate.irradianceNorth : Math.abs(cosT) * climate.irradianceSouth) +
     (sinT >= 0 ? sinT * climate.irradianceEast  : Math.abs(sinT) * climate.irradianceWest);
 
   const denominator = Math.abs(cosT) + Math.abs(sinT);

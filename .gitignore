@@ -17,3 +17,7 @@ build/
 # Local env
 .env
 .env.*
+
+# Next.js / local npm cache
+.next/
+.npm-cache/

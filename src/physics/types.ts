@@ -169,3 +169,89 @@ export interface SolarHeatGainResult {
   /** True when the part is opaque (qSolarW will be 0). */
   isOpaque: boolean;
 }
+
+/** Project-level inputs needed for the annual energy balance calculation. */
+export interface ProjectEnergyProfile {
+  projectId: number;
+  climateZoneId: number | null;
+  treatedFloorAreaM2: number;
+  interiorVolumeM3: number;
+  ventilationAch: number;
+  hrvEfficiency: number;
+  internalHeatGainsWPerM2: number;
+  indoorTin: number;
+  indoorRhPct: number;
+  coolingSetpointC: number;
+}
+
+/** Result for a single calendar month in the energy balance. */
+export interface MonthlyEnergyBalance {
+  monthIndex: number;
+  daysInMonth: number;
+  avgToutC: number;
+  deltaTK: number;
+  transmissionLossKwh: number;
+  ventilationLossKwh: number;
+  totalLossKwh: number;
+  solarGainKwh: number;
+  internalGainKwh: number;
+  totalGainKwh: number;
+  gainToLossRatio: number;
+  utilizationFactor: number;
+  netHeatingDemandKwh: number;
+}
+
+/** Final result of calculateAnnualHeatingDemand. */
+export interface AnnualHeatingDemandResult {
+  projectId: number;
+  annualDemandKwh: number;
+  /** Specific annual heating demand — the primary Passive House metric. */
+  specificDemandKwhPerM2a: number;
+  /** Passive House threshold: ≤ 15 kWh/m²a. */
+  meetsPassiveHouseStandard: boolean;
+  months: MonthlyEnergyBalance[];
+}
+
+/** Result for a single calendar month in the cooling energy balance. */
+export interface MonthlyCoolingBalance {
+  monthIndex: number;
+  daysInMonth: number;
+  avgToutC: number;
+  deltaTCoolingK: number;
+  transmissionLossKwh: number;
+  ventilationLossKwh: number;
+  totalLossKwh: number;
+  solarGainKwh: number;
+  internalGainKwh: number;
+  totalGainKwh: number;
+  lossToGainRatio: number;
+  coolingUtilizationFactor: number;
+  netCoolingDemandKwh: number;
+}
+
+/** Final result of calculateAnnualCoolingDemand. */
+export interface AnnualCoolingDemandResult {
+  projectId: number;
+  annualDemandKwh: number;
+  /** Specific annual cooling demand (kWh/m²·a). */
+  specificDemandKwhPerM2a: number;
+  /** Passive House cooling threshold: ≤ 15 kWh/m²·a. */
+  meetsPassiveHouseStandard: boolean;
+  months: MonthlyCoolingBalance[];
+}
+
+/**
+ * Combined annual energy balance result containing both heating and cooling
+ * demands and a composite primary energy indicator.
+ */
+export interface AnnualEnergyBalanceResult {
+  projectId: number;
+  heating: AnnualHeatingDemandResult;
+  cooling: AnnualCoolingDemandResult;
+  /**
+   * Simple sum of specific heating + cooling demand (kWh/m²·a).
+   * Useful as a first-pass primary energy proxy.
+   */
+  specificTotalDemandKwhPerM2a: number;
+  meetsPassiveHouseStandard: boolean;
+}
