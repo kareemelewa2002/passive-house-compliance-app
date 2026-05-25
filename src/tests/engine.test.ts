@@ -266,6 +266,34 @@ describe("Block 3: Visualization Data Pipeline", () => {
       expect(node.comfortThreshold).toBe(17);
     }
   });
+
+  it("getTemperatureProfileChartData: nodes include layer labels and resistances", async () => {
+    const nodes = await getTemperatureProfileChartData(partId, db, 20, -10, 50);
+
+    expect(nodes[0]!.label).toBe("Indoor air");
+    expect(nodes[0]!.layerResistanceM2K).toBe(0);
+    expect(nodes[1]!.label).toBe("Inner surface (Rsi)");
+    expect(nodes[1]!.layerResistanceM2K).toBeCloseTo(R_SI_WALL_VERTICAL, 5);
+    expect(nodes[2]!.label).toBe("Plaster Layer");
+    expect(nodes[3]!.label).toBe("Brickwork");
+    expect(nodes[4]!.label).toBe("Insulation (Mineral Wool)");
+    expect(nodes[nodes.length - 1]!.label).toBe("Outdoor air");
+    expect(nodes[nodes.length - 1]!.layerResistanceM2K).toBeCloseTo(
+      R_SE_WALL_VERTICAL,
+      5
+    );
+  });
+
+  it("getTemperatureProfileChartData: material nodes include thicknessMm", async () => {
+    const nodes = await getTemperatureProfileChartData(partId, db, 20, -10, 50);
+
+    expect(nodes[0]!.thicknessMm).toBeNull();
+    expect(nodes[1]!.thicknessMm).toBeNull();
+    expect(nodes[2]!.thicknessMm).toBeCloseTo(15, 5);
+    expect(nodes[3]!.thicknessMm).toBeCloseTo(240, 5);
+    expect(nodes[4]!.thicknessMm).toBeCloseTo(300, 5);
+    expect(nodes[nodes.length - 1]!.thicknessMm).toBeNull();
+  });
 });
 
 // ============================================================

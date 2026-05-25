@@ -9,6 +9,7 @@ export interface LayerThermalRow {
   lambda_w_mk: number;
   density_kg_m3: number;
   specific_heat_j_kgk: number;
+  material_name: string;
 }
 
 export interface PartPerformance {
@@ -119,6 +120,12 @@ export interface TemperatureProfileChartNode {
   interfaceTemperature: number;
   indoorDewPoint: number;
   comfortThreshold: number;
+  /** Human-readable label for this node (e.g. "Indoor air", "Inner surface (Rsi)"). */
+  label: string;
+  /** Thermal resistance segment ending at this node (m²·K/W); 0 for air nodes. */
+  layerResistanceM2K?: number;
+  /** Physical thickness of the layer ending at this node (mm). Null for air/surface-only nodes. */
+  thicknessMm: number | null;
 }
 
 export interface WallSectionLayer {

@@ -6,9 +6,54 @@ import {
 } from "./layers";
 import {
   DatabaseClient,
+  LayerThermalRow,
   TemperatureProfileChartNode,
   WallSectionLayer,
 } from "./types";
+
+function chartNodeMeta(
+  index: number,
+  rows: LayerThermalRow[],
+  layerResistances: number[]
+): Pick<TemperatureProfileChartNode, "label" | "layerResistanceM2K"> {
+  const layerCount = rows.length;
+
+  if (index === 0) {
+    return { label: "Indoor air", layerResistanceM2K: 0 };
+  }
+  if (index === 1) {
+    return {
+      label: "Inner surface (Rsi)",
+      layerResistanceM2K: R_SI_WALL_VERTICAL,
+    };
+  }
+  if (index >= 2 && index <= 1 + layerCount) {
+    const layerIdx = index - 2;
+    return {
+      label: rows[layerIdx]!.material_name,
+      layerResistanceM2K: layerResistances[layerIdx]!,
+    };
+  }
+  // Final node is outdoor air after the exterior surface film (R_se).
+  return {
+    label: "Outdoor air",
+    layerResistanceM2K: R_SE_WALL_VERTICAL,
+  };
+}
+
+function chartNodeThicknessMm(
+  index: number,
+  rows: LayerThermalRow[]
+): number | null {
+  if (index === 0 || index === 1) {
+    return null;
+  }
+  if (index >= 2 && index <= 1 + rows.length) {
+    const layerIdx = index - 2;
+    return rows[layerIdx]!.thickness_m * 1000;
+  }
+  return null;
+}
 
 interface LayerWithMaterialRow {
   id: number;
@@ -42,19 +87,21 @@ export async function getTemperatureProfileChartData(
   const hygieneResult = checkCondensationRisk(profile, rhIn);
   const { dewPointC } = hygieneResult;
 
-  // Resistance series mirrors the temperature node ordering:
-  // [R_si, R_layer_0, ..., R_layer_n, R_se]
   const resistanceSeries = [R_SI_WALL_VERTICAL, ...layerResistances, R_SE_WALL_VERTICAL];
 
   const nodes: TemperatureProfileChartNode[] = [];
   let cumR = 0;
 
   for (let i = 0; i < temperatures.length; i++) {
+    const { label, layerResistanceM2K } = chartNodeMeta(i, rows, layerResistances);
     nodes.push({
       cumulativeR: cumR,
       interfaceTemperature: temperatures[i]!,
       indoorDewPoint: dewPointC,
       comfortThreshold: INNER_SURFACE_COMFORT_MIN_C,
+      label,
+      layerResistanceM2K,
+      thicknessMm: chartNodeThicknessMm(i, rows),
     });
     if (i < resistanceSeries.length) {
       cumR += resistanceSeries[i]!;

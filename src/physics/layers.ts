@@ -32,7 +32,8 @@ export async function fetchOrderedLayerRows(
        l.thickness_m,
        m.lambda_w_mk,
        m.density_kg_m3,
-       m.specific_heat_j_kgk
+       m.specific_heat_j_kgk,
+       m.name AS material_name
      FROM layers l
      JOIN materials m ON m.id = l.material_id
      WHERE l.part_id = ?
