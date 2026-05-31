@@ -4,7 +4,7 @@ import {
   MAGNUS_B,
   MAGNUS_BASE_PA,
 } from "./constants";
-import { HygieneResult, RiskZone, TemperatureProfileResult } from "./types";
+import { DewPointCheckResult, RiskZone, TemperatureProfileResult } from "./types";
 
 /**
  * Saturation vapor pressure at a given temperature using the Magnus–Tetens
@@ -57,7 +57,7 @@ export function calculateDewPoint(tempC: number, rhPct: number): number {
  * Interfaces at indices 1..n−2 are inside the assembly (not the air nodes).
  * Any interface where T_interface < T_dewpoint is a condensation risk zone.
  *
- * Returns a HygieneResult:
+ * Returns a DewPointCheckResult:
  *   - dewPointC         — dew point of indoor air
  *   - riskZones         — every flagged interface (index, temperature, margin)
  *   - isHygieneSafe     — true only when riskZones is empty
@@ -65,7 +65,7 @@ export function calculateDewPoint(tempC: number, rhPct: number): number {
 export function checkCondensationRisk(
   profile: TemperatureProfileResult,
   rhIn: number = DEFAULT_INDOOR_RH_PCT
-): HygieneResult {
+): DewPointCheckResult {
   const { temperatures } = profile;
 
   if (temperatures.length < 2) {
@@ -97,6 +97,5 @@ export function checkCondensationRisk(
   return {
     dewPointC,
     riskZones,
-    isHygieneSafe: riskZones.length === 0,
   };
 }

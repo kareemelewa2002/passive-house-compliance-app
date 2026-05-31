@@ -13,7 +13,15 @@
   --accent-blue: #3b82f6;
 }
 
+html {
+  height: 100%;
+}
+
 body {
+  min-height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
   background-color: var(--background);
   color: var(--foreground);
   font-family: Inter, system-ui, sans-serif;

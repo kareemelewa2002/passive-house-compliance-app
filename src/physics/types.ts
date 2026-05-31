@@ -10,6 +10,8 @@ export interface LayerThermalRow {
   density_kg_m3: number;
   specific_heat_j_kgk: number;
   material_name: string;
+  /** Vapor diffusion resistance factor μ; null defaults to 1 in Glaser analysis. */
+  vapor_diffusion_resistance_mu: number | null;
 }
 
 export interface PartPerformance {
@@ -40,12 +42,37 @@ export interface RiskZone {
   marginC: number;
 }
 
-export interface HygieneResult {
+export interface GlaserInterfaceNode {
+  interfaceIndex: number;
+  label: string;
+  cumulativeThicknessMm: number;
+  temperatureC: number;
+  vaporPressurePa: number;
+  saturationPressurePa: number;
+  sdCumulativeM: number;
+  hasCondensationRisk: boolean;
+}
+
+export interface GlaserResult {
+  pInPa: number;
+  pOutPa: number;
+  totalSdM: number;
+  nodes: GlaserInterfaceNode[];
+  isHygieneSafe: boolean;
+  riskZones: GlaserInterfaceNode[];
+}
+
+export interface DewPointCheckResult {
   /** Dew point of indoor air calculated from T_in and indoor RH (°C). */
   dewPointC: number;
-  /** All interfaces where condensation risk was detected. Empty = safe. */
+  /** Interfaces where T_interface < dew point (supplementary diagnostic). */
   riskZones: RiskZone[];
-  /** True only when no risk zones are found. */
+}
+
+export interface HygieneResult extends DewPointCheckResult {
+  /** EN ISO 13788 Glaser vapor-pressure analysis. */
+  glaser: GlaserResult;
+  /** True when Glaser analysis finds no condensation risk. */
   isHygieneSafe: boolean;
 }
 
@@ -116,16 +143,27 @@ export interface ProjectTotalLossResult {
 }
 
 export interface TemperatureProfileChartNode {
-  cumulativeR: number;
+  /** Cumulative physical depth from indoor side (mm). Primary chart x-axis. */
+  cumulativeThicknessMm: number;
+  /** @deprecated Legacy thermal-resistance x-axis; kept for backward compatibility. */
+  cumulativeR?: number;
+  /** Stable categorical position for equidistant chart rendering. */
+  nodeIndex?: number;
   interfaceTemperature: number;
   indoorDewPoint: number;
   comfortThreshold: number;
   /** Human-readable label for this node (e.g. "Indoor air", "Inner surface (Rsi)"). */
   label: string;
+  /** Explicit interface name for chart category axis and tooltips. */
+  interfaceName: string;
   /** Thermal resistance segment ending at this node (m²·K/W); 0 for air nodes. */
   layerResistanceM2K?: number;
   /** Physical thickness of the layer ending at this node (mm). Null for air/surface-only nodes. */
   thicknessMm: number | null;
+  /** Glaser vapor partial pressure at this interface (Pa). */
+  vaporPressurePa?: number;
+  /** Glaser saturation vapor pressure at interface temperature (Pa). */
+  saturationPressurePa?: number;
 }
 
 export interface WallSectionLayer {

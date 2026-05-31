@@ -33,7 +33,8 @@ export async function fetchOrderedLayerRows(
        m.lambda_w_mk,
        m.density_kg_m3,
        m.specific_heat_j_kgk,
-       m.name AS material_name
+       m.name AS material_name,
+       m.vapor_diffusion_resistance_mu
      FROM layers l
      JOIN materials m ON m.id = l.material_id
      WHERE l.part_id = ?
@@ -64,6 +65,41 @@ export function sumLayerResistances(rows: LayerThermalRow[], partId: number): nu
     rLayers += row.thickness_m / row.lambda_w_mk;
   }
   return rLayers;
+}
+
+/**
+ * Dominant thermal-mass layer on the indoor side of the insulation pivot
+ * (highest ρ·c·d among layers counted in heat accumulation).
+ */
+export function findDominantStorageLayer(
+  rows: LayerThermalRow[],
+  mainInsulationOrderIndex: number
+): LayerThermalRow | null {
+  let best: LayerThermalRow | null = null;
+  let bestCapacity = 0;
+  for (const row of rows) {
+    if (row.order_index >= mainInsulationOrderIndex) {
+      continue;
+    }
+    const capacity = row.density_kg_m3 * row.specific_heat_j_kgk * row.thickness_m;
+    if (capacity > bestCapacity) {
+      bestCapacity = capacity;
+      best = row;
+    }
+  }
+  return best;
+}
+
+/**
+ * Dynamic coupling conductance for the storage layer (W/m²·K), h ≈ 2λ/d.
+ * Used for thermal lag — not the steady-state assembly U (insulation makes U too small).
+ */
+export function storageLayerCouplingU(rows: LayerThermalRow[], mainInsulationOrderIndex: number): number | null {
+  const storage = findDominantStorageLayer(rows, mainInsulationOrderIndex);
+  if (!storage) {
+    return null;
+  }
+  return (2 * storage.lambda_w_mk) / storage.thickness_m;
 }
 
 export function findMainInsulationLayer(rows: LayerThermalRow[]): MainInsulationInfo {
@@ -113,12 +149,14 @@ export async function calculateLayerResistance(
     throw new Error("materialId must be a positive integer.");
   }
 
-  const row = await db.get<MaterialLambdaRow>(
-    "SELECT lambda_w_mk FROM materials WHERE id = ?",
+  const row = await db.get<MaterialLambdaRow & { name?: string }>(
+    "SELECT lambda_w_mk, name FROM materials WHERE id = ?",
     [materialId]
   );
   if (!row) {
-    throw new Error(`Material with id ${materialId} was not found.`);
+    throw new Error(
+      `Material 'ID ${materialId}' not found in database. Please select a valid material.`
+    );
   }
   if (!Number.isFinite(row.lambda_w_mk) || row.lambda_w_mk <= 0) {
     throw new Error(`Invalid lambda value for material ${materialId}.`);
@@ -272,7 +310,11 @@ export async function calculateHeatAccumulation(
 }
 
 /**
- * τ = Q / q, where q = U * |Tin - Tout|
+ * τ = Q / q [s], then τ_h = τ / 3600, where Q is heat accumulation (J/m²)
+ * and q = u_lag · |Tin − Tout| (W/m²).
+ *
+ * u_lag is the storage-layer coupling h ≈ 2λ/d (primary mass leaf), not assembly U:
+ * including insulation in U drives τ to hundreds of hours for typical PH walls.
  */
 export async function calculateThermalLag(
   partId: number,
@@ -284,16 +326,22 @@ export async function calculateThermalLag(
     throw new Error("Tin and Tout must be finite numbers (°C).");
   }
 
-  const perf = await calculatePartPerformance(partId, db);
+  const rows = await fetchOrderedLayerRows(partId, db);
+  const mainInsulation = findMainInsulationLayer(rows);
+  const uLag =
+    storageLayerCouplingU(rows, mainInsulation.orderIndex) ??
+    (await calculatePartPerformance(partId, db)).uValue;
+
   const deltaTAbs = Math.abs(tin - tout);
-  const heatFluxWPerM2 = perf.uValue * deltaTAbs;
+  const heatFluxWPerM2 = uLag * deltaTAbs;
   if (heatFluxWPerM2 <= 0) {
     throw new Error("Heat flux q must be positive to compute thermal lag.");
   }
 
   const accumulation = await calculateHeatAccumulation(partId, db, deltaTAbs);
   const qJPerM2 = Math.abs(accumulation.qTotalJPerM2);
-  const tauHours = qJPerM2 / heatFluxWPerM2 / SECONDS_PER_HOUR;
+  const tauSeconds = qJPerM2 / heatFluxWPerM2;
+  const tauHours = tauSeconds / SECONDS_PER_HOUR;
 
   return { qJPerM2, heatFluxWPerM2, tauHours };
 }

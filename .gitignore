@@ -21,3 +21,6 @@ build/
 # Next.js / local npm cache
 .next/
 .npm-cache/
+
+# Local SQLite database
+data/

@@ -1,9 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  fetchAllMaterialsAction,
+  getClimateZonesAction,
+  getWindowTypologiesAction,
+  runSimulationAction,
+  type SimulationKpis,
+  type SimulationResult,
+} from "./actions";
+import { resolveKpiDiagnosticLines } from "../lib/kpiDiagnostics";
 import {
   LineChart,
   Line,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -22,75 +33,141 @@ import {
   XCircle,
   AlertTriangle,
   Loader2,
+  Trash2,
+  ChevronDown,
 } from "lucide-react";
 
 // ── Static placeholder data ──────────────────────────────────────────────────
 
 type ProfileChartPoint = {
-  cumulativeR: number;
+  nodeIndex: number;
+  interfaceName: string;
+  cumulativeR?: number;
+  cumulativeThicknessMm: number;
   temp: number;
   dewPoint: number;
   label: string;
   layerResistanceM2K: number;
   thicknessMm: number | null;
+  vaporPressurePa?: number;
+  saturationPressurePa?: number;
 };
 
 const PROFILE_DATA: ProfileChartPoint[] = [
   {
+    nodeIndex: 0,
+    interfaceName: "Indoor Air",
     cumulativeR: 0,
+    cumulativeThicknessMm: 0,
     temp: 20.0,
     dewPoint: 9.3,
     label: "Indoor air",
     layerResistanceM2K: 0,
     thicknessMm: null,
+    vaporPressurePa: 1169,
+    saturationPressurePa: 2337,
   },
   {
+    nodeIndex: 1,
+    interfaceName: "Inner Surface",
     cumulativeR: 0.13,
+    cumulativeThicknessMm: 0,
     temp: 19.1,
     dewPoint: 9.3,
     label: "Inner surface (Rsi)",
     layerResistanceM2K: 0.13,
     thicknessMm: null,
+    vaporPressurePa: 1100,
+    saturationPressurePa: 2200,
   },
   {
+    nodeIndex: 2,
+    interfaceName: "Gypsum Plaster",
     cumulativeR: 0.16,
+    cumulativeThicknessMm: 15,
     temp: 18.9,
     dewPoint: 9.3,
-    label: "Plaster Layer",
+    label: "Gypsum Plaster",
     layerResistanceM2K: 0.03,
     thicknessMm: 15,
+    vaporPressurePa: 1080,
+    saturationPressurePa: 2150,
   },
   {
+    nodeIndex: 3,
+    interfaceName: "Solid Brick",
     cumulativeR: 0.36,
+    cumulativeThicknessMm: 255,
     temp: 18.1,
     dewPoint: 9.3,
-    label: "Brickwork",
+    label: "Solid Brick",
     layerResistanceM2K: 0.2,
     thicknessMm: 240,
+    vaporPressurePa: 950,
+    saturationPressurePa: 2080,
   },
   {
+    nodeIndex: 4,
+    interfaceName: "Insulation Layer",
     cumulativeR: 7.86,
+    cumulativeThicknessMm: 555,
     temp: 9.5,
     dewPoint: 9.3,
-    label: "Insulation (Mineral Wool)",
+    label: "Mineral Wool",
     layerResistanceM2K: 7.5,
     thicknessMm: 300,
+    vaporPressurePa: 620,
+    saturationPressurePa: 1200,
   },
   {
-    cumulativeR: 7.94,
+    nodeIndex: 5,
+    interfaceName: "Outdoor Air",
+    cumulativeR: 7.9,
+    cumulativeThicknessMm: 555,
     temp: -10.0,
     dewPoint: 9.3,
     label: "Outdoor air",
     layerResistanceM2K: 0.04,
     thicknessMm: null,
+    vaporPressurePa: 286,
+    saturationPressurePa: 286,
   },
 ];
 
-const PROFILE_LAYER_LEGEND = [
-  { name: "Plaster Layer", colorClass: "bg-yellow-200/40" },
-  { name: "Brickwork", colorClass: "bg-orange-300/40" },
-  { name: "Insulation (Mineral Wool)", colorClass: "bg-yellow-400/40" },
-] as const;
+type MaterialOption = { id: number; name: string; type: string };
+
+type WallLayerState = {
+  id: number;
+  materialId: number;
+  name: string;
+  thickness_mm: number;
+};
+
+const DEFAULT_WALL_LAYERS: WallLayerState[] = [
+  { id: 1, materialId: 131, name: "Gypsum Plaster", thickness_mm: 15 },
+  { id: 2, materialId: 113, name: "Solid Brick", thickness_mm: 240 },
+  { id: 3, materialId: 101, name: "Mineral Wool", thickness_mm: 300 },
+];
+
+const MATERIAL_COLOR_CLASS: Record<string, string> = {
+  "Gypsum Plaster": "bg-yellow-200/40",
+  "Solid Brick": "bg-orange-300/40",
+  "Mineral Wool": "bg-yellow-400/40",
+  "PE Vapor Barrier Foil": "bg-sky-200/40",
+  "Reinforced Concrete": "bg-slate-400/40",
+  "Timber Softwood": "bg-amber-600/40",
+  "AAC (Autoclaved Aerated Concrete)": "bg-slate-500/40",
+};
+
+function materialSwatchStyle(
+  name: string,
+  colorHex?: string | null,
+): { className?: string; style?: React.CSSProperties } {
+  if (colorHex) {
+    return { style: { backgroundColor: colorHex } };
+  }
+  return { className: MATERIAL_COLOR_CLASS[name] ?? "bg-slate-500/40" };
+}
 
 function TemperatureProfileTooltip({
   active,
@@ -101,64 +178,89 @@ function TemperatureProfileTooltip({
 }) {
   if (!active || !payload?.length) return null;
   const pt = payload[0]!.payload;
-  const thicknessLabel =
-    pt.thicknessMm != null
-      ? `${pt.thicknessMm} mm`
-      : pt.label.includes("surface") || pt.label.includes("air")
-        ? "n/a (surface film)"
-        : "—";
+  const safeFixed = (value: number | null | undefined, digits: number): string =>
+    Number.isFinite(value) ? Number(value).toFixed(digits) : "n/a";
+  const depthLabel = `${safeFixed(pt.cumulativeThicknessMm, 2)} mm`;
 
   return (
     <div className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-xs text-slate-200 shadow-lg">
       <p className="font-semibold text-slate-100">
-        Layer / interface: {pt.label}
+        Interface: {pt.interfaceName ?? pt.label}
       </p>
       <p className="mt-1 text-slate-400">
-        Thickness:{" "}
-        <span className="tabular-nums text-slate-200">{thicknessLabel}</span>
+        Depth:{" "}
+        <span className="tabular-nums text-slate-200">{depthLabel}</span>
       </p>
+      {pt.thicknessMm != null && (
+        <p className="text-slate-400">
+          Layer thickness:{" "}
+          <span className="tabular-nums text-slate-200">{pt.thicknessMm} mm</span>
+        </p>
+      )}
       <p className="text-slate-400">
-        Layer ΔR:{" "}
-        <span className="tabular-nums text-slate-200">
-          {pt.layerResistanceM2K.toFixed(2)} m²·K/W
-        </span>
+        Temperature:{" "}
+        <span className="tabular-nums text-blue-300">{safeFixed(pt.temp, 1)} °C</span>
       </p>
       <p className="text-slate-400">
         Cumulative R:{" "}
-        <span className="tabular-nums text-slate-200">
-          {pt.cumulativeR.toFixed(2)} m²·K/W
+        <span className="tabular-nums text-violet-300">
+          {safeFixed(pt.cumulativeR, 2)} m²K/W
         </span>
       </p>
-      <p className="text-slate-400">
-        Temperature:{" "}
-        <span className="tabular-nums text-blue-300">{pt.temp.toFixed(1)} °C</span>
-      </p>
-      <p className="text-slate-400">
-        Dew point:{" "}
-        <span className="tabular-nums text-cyan-300">
-          {pt.dewPoint.toFixed(1)} °C
-        </span>
-      </p>
+      {pt.vaporPressurePa != null && (
+        <p className="text-slate-400">
+          Vapor pressure p:{" "}
+          <span className="tabular-nums text-emerald-300">
+            {safeFixed(pt.vaporPressurePa, 1)} Pa
+          </span>
+        </p>
+      )}
+      {pt.saturationPressurePa != null && (
+        <p className="text-slate-400">
+          Saturation p_sat:{" "}
+          <span className="tabular-nums text-amber-300">
+            {safeFixed(pt.saturationPressurePa, 1)} Pa
+          </span>
+        </p>
+      )}
     </div>
   );
 }
 
-const CLIMATE_ZONES = [
-  "Cairo-Almaza (Hot Arid)",
-  "Central Europe - Würzburg (Temperate Continental)",
-  "Nordic Subarctic - Oslo (Severe Winter)",
-  "US Southwest - Phoenix (Extreme Desert Load)",
-  "Maritime Temperate - London (Overcast/Mild)",
-  "Equatorial Tropical - Singapore (Constant Core)",
+type ClimateZoneOption = { id: number; name: string };
+type WindowTypologyOption = { id: number; name: string };
+
+const PREFERRED_WINDOW_TYPOLOGY_NAMES = [
+  "Single Glazed Air",
+  "Double Glazed Air",
+  "Double Glazed Argon",
+  "Triple Glazed Argon",
+  "PH-Certified Triple Wood",
 ] as const;
+
+const CLIMATE_LABEL_OVERRIDES: Record<string, string> = {
+  "central europe - würzburg (temperate continental)": "Central Europe - Würzburg",
+  "cairo-almaza (hot arid)": "Hot Arid - Cairo",
+  "nordic subarctic - oslo (severe winter)": "Nordic Subarctic - Oslo",
+};
+
+function normalizeName(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function getClimateLabel(zoneName: string): string {
+  return CLIMATE_LABEL_OVERRIDES[normalizeName(zoneName)] ?? zoneName;
+}
 
 type DashboardInputs = {
   climateZoneId: number;
+  selectedMonthIndex: number;
   indoorTemperatureC: number;
   orientationDeg: number;
   treatedFloorAreaM2: number;
   interiorVolumeM3: number;
   indoorRhPercent: number;
+  windowTypologyId: number;
   windowAreaM2: number;
   ach: number;
   hrvEfficiencyPercent: number;
@@ -167,12 +269,14 @@ type DashboardInputs = {
 type InputErrors = Partial<Record<keyof DashboardInputs, string>>;
 
 const DEFAULT_INPUTS: DashboardInputs = {
-  climateZoneId: 1,
+  climateZoneId: 2,
+  selectedMonthIndex: 0,
   indoorTemperatureC: 20,
   orientationDeg: 180,
   treatedFloorAreaM2: 150,
   interiorVolumeM3: 375,
   indoorRhPercent: 50,
+  windowTypologyId: 1,
   windowAreaM2: 12,
   ach: 0.3,
   hrvEfficiencyPercent: 85,
@@ -182,15 +286,32 @@ function numberInputValue(n: number): string | number {
   return Number.isFinite(n) ? n : "";
 }
 
-function validateInputs(state: DashboardInputs): InputErrors {
+function validateInputs(
+  state: DashboardInputs,
+  climateZones: ClimateZoneOption[],
+  windowTypologies: WindowTypologyOption[],
+): InputErrors {
   const errors: InputErrors = {};
 
   if (
     !Number.isInteger(state.climateZoneId) ||
-    state.climateZoneId < 0 ||
-    state.climateZoneId >= CLIMATE_ZONES.length
+    !climateZones.some((zone) => zone.id === state.climateZoneId)
   ) {
     errors.climateZoneId = "Select a climate zone.";
+  }
+  if (
+    !Number.isInteger(state.selectedMonthIndex) ||
+    state.selectedMonthIndex < 0 ||
+    state.selectedMonthIndex > 11
+  ) {
+    errors.selectedMonthIndex = "Select a valid simulation month.";
+  }
+
+  if (
+    !Number.isInteger(state.windowTypologyId) ||
+    !windowTypologies.some((typology) => typology.id === state.windowTypologyId)
+  ) {
+    errors.windowTypologyId = "Select a window typology.";
   }
 
   if (!Number.isFinite(state.indoorTemperatureC)) {
@@ -242,13 +363,26 @@ function validateInputs(state: DashboardInputs): InputErrors {
   return errors;
 }
 
-const WINDOW_TYPOLOGIES = [
-  "PH-Certified Triple Wood Insulated",
-  "Ultra High-Perf Quadruple PVC (Krypton)",
-  "Advanced Triple PVC (Argon Fill)",
-  "Standard Double PVC (Low-E)",
-  "Thermally Broken Aluminum Double",
-];
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+const PLACEHOLDER_MONTHLY_DATA = MONTH_NAMES.map((month, index) => ({
+  month,
+  heating: [31, 18, 12, 6, 2, 0, 0, 0, 3, 8, 20, 28][index] ?? 0,
+  cooling: [0, 0, 1, 3, 8, 16, 24, 22, 14, 6, 1, 0][index] ?? 0,
+}));
 
 // ── Sub-components ───────────────────────────────────────────────────────────
 
@@ -316,7 +450,10 @@ function selectClass(disabled = false, hasError = false) {
 
 function SimulationOverlay({ label }: { label: string }) {
   return (
-    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 rounded-xl bg-[#0d1520]/80 backdrop-blur-[2px]">
+    <div
+      aria-hidden="true"
+      className="pointer-events-auto absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 rounded-xl bg-[#0d1520]/80 backdrop-blur-[2px]"
+    >
       <Loader2 size={28} className="animate-spin text-blue-400" />
       <p className="text-sm font-medium text-slate-200">{label}</p>
     </div>
@@ -343,6 +480,9 @@ function KpiCard({
   target,
   status,
   valueSize = "large",
+  reason,
+  detailedReport,
+  suggestions,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -351,7 +491,12 @@ function KpiCard({
   target?: string;
   status: KpiStatus;
   valueSize?: "large" | "compact";
+  reason?: string;
+  detailedReport?: string[];
+  suggestions?: string[];
 }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const hasDetailedReport = (detailedReport?.length ?? 0) > 0;
   const statusColors: Record<KpiStatus, string> = {
     pass: "text-emerald-400 border-emerald-800 bg-emerald-950/40",
     fail: "text-red-400 border-red-800 bg-red-950/40",
@@ -369,12 +514,29 @@ function KpiCard({
     <div
       className={`rounded-xl border p-4 flex flex-col gap-1 ${statusColors[status]}`}
     >
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider opacity-70">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold uppercase tracking-wider opacity-70">
           {icon}
-          {label}
+          <span className="truncate">{label}</span>
         </div>
-        <StatusIcon size={16} className="opacity-80" />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <StatusIcon size={16} className="opacity-80" />
+          {hasDetailedReport && (
+            <button
+              type="button"
+              onClick={() => setIsOpen((open) => !open)}
+              className="flex items-center gap-0.5 rounded-md border border-slate-600/70 bg-slate-900/60 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-800/80 transition-colors"
+              aria-expanded={isOpen}
+              aria-label={isOpen ? `Collapse ${label} diagnostics` : `Expand ${label} diagnostics`}
+            >
+              <span>Details</span>
+              <ChevronDown
+                size={14}
+                className={`transition-transform ${isOpen ? "rotate-180" : "rotate-0"}`}
+              />
+            </button>
+          )}
+        </div>
       </div>
       <div className="flex items-end gap-1 mt-1">
         <span
@@ -393,66 +555,304 @@ function KpiCard({
       {target && (
         <div className="text-xs opacity-50 mt-0.5">Target: {target}</div>
       )}
+      {reason && <p className="text-sm text-slate-400 mt-1">{reason}</p>}
+      {hasDetailedReport && isOpen && (
+        <div className="bg-slate-900 rounded p-3 mt-3 text-xs text-slate-300">
+          {detailedReport!.map((line, index) => (
+            <p key={`${label}-line-${index}`}>- {line}</p>
+          ))}
+          {status === "fail" && (suggestions?.length ?? 0) > 0 && (
+            <>
+              <p className="text-amber-400 font-semibold mt-3">Smart Recommendations:</p>
+              {suggestions!.map((suggestion, index) => (
+                <p
+                  key={`${label}-suggestion-${index}`}
+                  className="text-amber-300 text-xs"
+                >
+                  - {suggestion}
+                </p>
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
-function LayerRow({
-  name,
-  thickness,
-  color,
+function WallLayerEditorRow({
+  layer,
+  materials,
+  disabled,
+  onMaterialChange,
+  onThicknessChange,
+  onRemove,
 }: {
-  name: string;
-  thickness: string;
-  color: string;
+  layer: WallLayerState;
+  materials: MaterialOption[];
+  disabled: boolean;
+  onMaterialChange: (materialId: number, name: string) => void;
+  onThicknessChange: (thickness_mm: number) => void;
+  onRemove: () => void;
 }) {
+  const swatch = materialSwatchStyle(layer.name);
+  const materialsByType = materials.reduce<Record<string, MaterialOption[]>>(
+    (groups, current) => {
+      groups[current.type] = groups[current.type] ?? [];
+      groups[current.type].push(current);
+      return groups;
+    },
+    {},
+  );
+
   return (
     <div className="flex items-center gap-2 py-1 text-sm">
-      <div className={`w-3 h-6 rounded-sm shrink-0 ${color}`} />
-      <span className="flex-1 text-slate-300">{name}</span>
-      <span className="text-slate-500 tabular-nums">{thickness}</span>
+      <div
+        className={`h-6 w-3 shrink-0 rounded-sm ${swatch.className ?? ""}`}
+        style={swatch.style}
+      />
+      <select
+        className="min-w-0 flex-1 rounded-md border border-slate-600 bg-slate-900 px-1.5 py-1 text-xs text-slate-200 focus:border-blue-500 focus:outline-none disabled:opacity-60"
+        value={layer.materialId}
+        onChange={(e) => {
+          const materialId = Number(e.target.value);
+          const selected = materials.find((m) => m.id === materialId);
+          if (!selected) {
+            return;
+          }
+          onMaterialChange(materialId, selected.name);
+        }}
+        disabled={disabled || materials.length === 0}
+      >
+        {Object.entries(materialsByType).map(([type, options]) => (
+          <optgroup key={type} label={type}>
+            {options.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      <input
+        type="number"
+        min={1}
+        className="w-16 shrink-0 border-b border-slate-600 bg-transparent text-right text-sm text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-60"
+        value={layer.thickness_mm}
+        onChange={(e) => {
+          const parsed = parseInt(e.target.value, 10);
+          onThicknessChange(Number.isFinite(parsed) && parsed > 0 ? parsed : 1);
+        }}
+        disabled={disabled}
+      />
+      <span className="w-6 shrink-0 text-xs text-slate-500">mm</span>
+      <button
+        type="button"
+        onClick={onRemove}
+        disabled={disabled}
+        className="shrink-0 rounded p-1 text-slate-500 hover:text-red-400 disabled:opacity-40 disabled:cursor-not-allowed"
+        aria-label={`Remove ${layer.name}`}
+      >
+        <Trash2 size={14} />
+      </button>
     </div>
   );
 }
 
 // ── Main Dashboard ────────────────────────────────────────────────────────────
 
-const SIMULATION_DELAY_MS = 2000;
-
 export default function Dashboard() {
   const [isSimulating, setIsSimulating] = useState(false);
   const [inputs, setInputs] = useState<DashboardInputs>(DEFAULT_INPUTS);
-  const [errors, setErrors] = useState<InputErrors>(() =>
-    validateInputs(DEFAULT_INPUTS),
+  const [climateZones, setClimateZones] = useState<ClimateZoneOption[]>([]);
+  const [windowTypologies, setWindowTypologies] = useState<WindowTypologyOption[]>(
+    [],
   );
+  const [results, setResults] = useState<SimulationResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<InputErrors>({});
+  const [materials, setMaterials] = useState<MaterialOption[]>([]);
+  const [wallLayers, setWallLayers] = useState<WallLayerState[]>(DEFAULT_WALL_LAYERS);
+  const [nextLayerId, setNextLayerId] = useState(DEFAULT_WALL_LAYERS.length + 1);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadOptions() {
+      try {
+        const [zones, typologies, materialList] = await Promise.all([
+          getClimateZonesAction(),
+          getWindowTypologiesAction(),
+          fetchAllMaterialsAction(),
+        ]);
+        if (cancelled) return;
+
+        setClimateZones(zones);
+        const preferredTypologySet = new Set(
+          PREFERRED_WINDOW_TYPOLOGY_NAMES.map((name) => normalizeName(name)),
+        );
+        const filteredTypologies = typologies.filter((typology) =>
+          preferredTypologySet.has(normalizeName(typology.name)),
+        );
+        const sortedTypologies =
+          filteredTypologies.length > 0
+            ? filteredTypologies.sort(
+                (a, b) =>
+                  PREFERRED_WINDOW_TYPOLOGY_NAMES.findIndex(
+                    (name) => normalizeName(name) === normalizeName(a.name),
+                  ) -
+                  PREFERRED_WINDOW_TYPOLOGY_NAMES.findIndex(
+                    (name) => normalizeName(name) === normalizeName(b.name),
+                  ),
+              )
+            : typologies;
+        const phTripleWood = sortedTypologies.find(
+          (typology) =>
+            normalizeName(typology.name) ===
+            normalizeName("PH-Certified Triple Wood"),
+        );
+        setWindowTypologies(sortedTypologies);
+        setMaterials(materialList);
+        setWallLayers((prev) =>
+          prev.map((layer) => {
+            const match = materialList.find((m) => m.id === layer.materialId);
+            return match ? { ...layer, name: match.name } : layer;
+          }),
+        );
+        setInputs((prev) => {
+          const next: DashboardInputs = {
+            ...prev,
+            climateZoneId: zones.some((zone) => zone.id === prev.climateZoneId)
+              ? prev.climateZoneId
+              : (zones[0]?.id ?? prev.climateZoneId),
+            windowTypologyId: phTripleWood
+              ? phTripleWood.id
+              : sortedTypologies.some(
+              (typology) => typology.id === prev.windowTypologyId,
+              )
+                ? prev.windowTypologyId
+                : (sortedTypologies[0]?.id ?? prev.windowTypologyId),
+          };
+          setErrors(validateInputs(next, zones, sortedTypologies));
+          return next;
+        });
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Failed to load simulation options.",
+          );
+        }
+      }
+    }
+
+    void loadOptions();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const hasValidationErrors = Object.keys(errors).length > 0;
+  const chartData = results?.chartData ?? PROFILE_DATA;
+  const monthlyData = results?.monthlyData ?? PLACEHOLDER_MONTHLY_DATA;
+  const dewPointReference =
+    results?.chartData[0]?.dewPoint ?? PROFILE_DATA[0]?.dewPoint ?? 9.3;
+
+  function kpiDiagnostics(
+    kpis: SimulationKpis,
+    key: Parameters<typeof resolveKpiDiagnosticLines>[1],
+    serverReport: string[] | undefined,
+  ): string[] {
+    return resolveKpiDiagnosticLines(kpis, key, serverReport);
+  }
+
+  const profileLayerLegend = wallLayers.map((layer) => {
+    const swatch = materialSwatchStyle(layer.name);
+    return { name: layer.name, ...swatch };
+  });
+
+  function updateWallLayer(
+    layerId: number,
+    patch: Partial<Pick<WallLayerState, "materialId" | "name" | "thickness_mm">>,
+  ) {
+    setWallLayers((prev) =>
+      prev.map((layer) => (layer.id === layerId ? { ...layer, ...patch } : layer)),
+    );
+  }
+
+  function removeWallLayer(layerId: number) {
+    setWallLayers((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev.filter((layer) => layer.id !== layerId);
+    });
+  }
+
+  function addWallLayer() {
+    const first = materials[0];
+    if (!first) return;
+    setWallLayers((prev) => [
+      ...prev,
+      {
+        id: nextLayerId,
+        materialId: first.id,
+        name: first.name,
+        thickness_mm: 50,
+      },
+    ]);
+    setNextLayerId((id) => id + 1);
+  }
 
   function updateInputs(patch: Partial<DashboardInputs>) {
     setInputs((prev) => {
       const next = { ...prev, ...patch };
-      setErrors(validateInputs(next));
+      setErrors(validateInputs(next, climateZones, windowTypologies));
       return next;
     });
   }
 
   async function handleRunSimulation() {
-    const nextErrors = validateInputs(inputs);
+    const nextErrors = validateInputs(inputs, climateZones, windowTypologies);
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
     setIsSimulating(true);
+    setError(null);
     try {
-      await new Promise((resolve) => setTimeout(resolve, SIMULATION_DELAY_MS));
+      const simulationResult = await runSimulationAction({
+        climateZoneId: inputs.climateZoneId,
+        selectedMonthIndex: inputs.selectedMonthIndex,
+        treatedFloorAreaM2: inputs.treatedFloorAreaM2,
+        interiorVolumeM3: inputs.interiorVolumeM3,
+        orientationDeg: inputs.orientationDeg,
+        ventilationAch: inputs.ach,
+        hrvEfficiency: inputs.hrvEfficiencyPercent / 100,
+        indoorRhPct: inputs.indoorRhPercent,
+        windowTypologyId: inputs.windowTypologyId,
+        windowAreaM2: inputs.windowAreaM2,
+        wallLayers: wallLayers.map(({ materialId, thickness_mm, name }) => ({
+          materialId,
+          thickness_mm,
+          name,
+        })),
+      });
+      setResults(simulationResult);
+    } catch (simulationError) {
+      setResults(null);
+      setError(
+        simulationError instanceof Error
+          ? simulationError.message
+          : "Simulation failed.",
+      );
     } finally {
       setIsSimulating(false);
     }
   }
 
   return (
-    <div className="flex flex-col min-h-screen">
+    <div className="flex min-h-screen flex-col">
       {/* Header */}
-      <header className="border-b border-slate-700 bg-slate-900/80 backdrop-blur-sm px-6 py-3 flex items-center justify-between sticky top-0 z-10">
+      <header className="sticky top-0 z-20 flex shrink-0 items-center justify-between border-b border-slate-700 bg-slate-900/80 px-6 py-3 backdrop-blur-sm">
         <div className="flex items-center gap-3">
           <Building2 size={22} className="text-blue-400" />
           <div>
@@ -472,11 +872,17 @@ export default function Dashboard() {
       </header>
 
       {/* 3-column grid */}
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-[320px_1fr_280px] gap-4 p-4 max-w-[1600px] mx-auto w-full">
+      <main className="mx-auto grid w-full max-w-[1600px] grid-cols-1 gap-4 p-4 lg:grid-cols-[320px_1fr_280px]">
         {/* ── LEFT: Inputs ────────────────────────────────── */}
         <div
           className={`flex flex-col gap-4${isSimulating ? " opacity-75" : ""}`}
         >
+          {error && (
+            <p className="text-xs text-red-400 bg-red-950/40 border border-red-800 rounded-md px-3 py-2">
+              {error}
+            </p>
+          )}
+
           {hasValidationErrors && (
             <p className="text-xs text-red-400 bg-red-950/40 border border-red-800 rounded-md px-3 py-2">
               Fix highlighted inputs before running simulation.
@@ -491,14 +897,33 @@ export default function Dashboard() {
                 onChange={(e) =>
                   updateInputs({ climateZoneId: Number(e.target.value) })
                 }
-                disabled={isSimulating}
+                disabled={isSimulating || climateZones.length === 0}
               >
                 <option value={-1} disabled>
                   Select climate zone…
                 </option>
-                {CLIMATE_ZONES.map((z, id) => (
-                  <option key={z} value={id}>
-                    {z}
+                {climateZones.map((zone) => (
+                  <option key={zone.id} value={zone.id}>
+                    {getClimateLabel(zone.name)}
+                  </option>
+                ))}
+              </select>
+            </InputRow>
+            <InputRow
+              label="Simulation Month"
+              error={errors.selectedMonthIndex}
+            >
+              <select
+                className={selectClass(isSimulating, !!errors.selectedMonthIndex)}
+                value={inputs.selectedMonthIndex}
+                onChange={(e) =>
+                  updateInputs({ selectedMonthIndex: Number(e.target.value) })
+                }
+                disabled={isSimulating}
+              >
+                {MONTH_NAMES.map((month, index) => (
+                  <option key={month} value={index}>
+                    {month}
                   </option>
                 ))}
               </select>
@@ -609,25 +1034,29 @@ export default function Dashboard() {
 
           <Card title="Wall Assembly">
             <div className="mb-2 flex flex-col gap-0.5">
-              <LayerRow
-                name="Plaster Layer"
-                thickness="15 mm"
-                color="bg-yellow-200/40"
-              />
-              <LayerRow
-                name="Brickwork"
-                thickness="240 mm"
-                color="bg-orange-300/40"
-              />
-              <LayerRow
-                name="Insulation (Mineral Wool)"
-                thickness="300 mm"
-                color="bg-yellow-400/40"
-              />
+              {wallLayers.map((layer) => (
+                <WallLayerEditorRow
+                  key={layer.id}
+                  layer={layer}
+                  materials={materials}
+                  disabled={isSimulating}
+                  onMaterialChange={(materialId, name) => {
+                    updateWallLayer(layer.id, {
+                      materialId,
+                      name,
+                    });
+                  }}
+                  onThicknessChange={(thickness_mm) =>
+                    updateWallLayer(layer.id, { thickness_mm })
+                  }
+                  onRemove={() => removeWallLayer(layer.id)}
+                />
+              ))}
             </div>
             <button
               type="button"
-              disabled={isSimulating}
+              onClick={addWallLayer}
+              disabled={isSimulating || materials.length === 0}
               className="mt-2 w-full rounded-md border border-dashed border-slate-600 py-1.5 text-xs text-slate-500 hover:border-slate-400 hover:text-slate-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:border-slate-600 disabled:hover:text-slate-500"
             >
               + Add Layer
@@ -635,14 +1064,22 @@ export default function Dashboard() {
           </Card>
 
           <Card title="Windows & Ventilation">
-            <InputRow label="Window Typology">
+            <InputRow label="Window Typology" error={errors.windowTypologyId}>
               <select
-                className={selectClass(isSimulating)}
-                defaultValue={WINDOW_TYPOLOGIES[0]}
-                disabled={isSimulating}
+                className={selectClass(
+                  isSimulating || windowTypologies.length === 0,
+                  !!errors.windowTypologyId,
+                )}
+                value={inputs.windowTypologyId}
+                onChange={(e) =>
+                  updateInputs({ windowTypologyId: Number(e.target.value) })
+                }
+                disabled={isSimulating || windowTypologies.length === 0}
               >
-                {WINDOW_TYPOLOGIES.map((w) => (
-                  <option key={w}>{w}</option>
+                {windowTypologies.map((typology) => (
+                  <option key={typology.id} value={typology.id}>
+                    {typology.name}
+                  </option>
                 ))}
               </select>
             </InputRow>
@@ -717,34 +1154,34 @@ export default function Dashboard() {
         </div>
 
         {/* ── MIDDLE: Visualization ───────────────────────── */}
-        <div className="relative flex flex-1 min-w-0 flex-col gap-4">
+        <div className="relative flex min-h-0 min-w-0 flex-col gap-4">
           {isSimulating && (
             <SimulationOverlay label="Running simulation…" />
           )}
-          <Card title="Temperature & Dew Point Profile" className="flex-1 min-w-0">
+          <Card title="Temperature & Vapor Profile" className="min-w-0">
             <p className="text-xs text-slate-500 mb-3">
-              X-axis: Cumulative Thermal Resistance (m²·K/W) — temperature
-              varies linearly under steady-state conduction.
+              Equidistant interface plotting on X-axis; tooltip preserves exact
+              depth/resistance values from the solver with EN ISO 13788 Glaser
+              vapor pressures.
             </p>
-            <div className="min-w-0 w-full">
-            <ResponsiveContainer width="100%" height={360}>
+            <div className="min-h-[360px] min-w-0 w-full touch-pan-y">
+            <ResponsiveContainer width="100%" height={360} debounce={50}>
               <LineChart
-                data={PROFILE_DATA}
+                data={chartData}
                 margin={{ top: 10, right: 20, left: 0, bottom: 28 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#2d3748" />
                 <XAxis
-                  type="number"
-                  dataKey="cumulativeR"
-                  scale="linear"
-                  domain={[0, (dataMax: number) => dataMax]}
-                  padding={{ left: 20, right: 20 }}
-                  tickCount={8}
+                  type="category"
+                  dataKey="nodeIndex"
                   stroke="#64748b"
                   tick={{ fontSize: 10, fill: "#94a3b8" }}
-                  tickFormatter={(v) => Number(v).toFixed(2)}
+                  tickFormatter={(value) => {
+                    const node = chartData.find((point) => point.nodeIndex === Number(value));
+                    return node?.interfaceName ?? String(value);
+                  }}
                   label={{
-                    value: "Cumulative R (m²·K/W)",
+                    value: "Wall Interfaces (equidistant)",
                     position: "insideBottom",
                     offset: -5,
                     fill: "#64748b",
@@ -775,7 +1212,7 @@ export default function Dashboard() {
                   }}
                 />
                 <ReferenceLine
-                  y={9.3}
+                  y={dewPointReference}
                   stroke="#06b6d4"
                   strokeDasharray="4 4"
                   label={{ value: "Dew point", fill: "#06b6d4", fontSize: 10 }}
@@ -796,9 +1233,12 @@ export default function Dashboard() {
               <span className="text-[10px] uppercase tracking-wider text-slate-500">
                 Layers
               </span>
-              {PROFILE_LAYER_LEGEND.map(({ name, colorClass }) => (
-                <div key={name} className="flex items-center gap-1.5 text-xs text-slate-400">
-                  <div className={`h-3 w-3 rounded-sm shrink-0 ${colorClass}`} />
+              {profileLayerLegend.map(({ name, className, style }, index) => (
+                <div key={`${name}-${index}`} className="flex items-center gap-1.5 text-xs text-slate-400">
+                  <div
+                    className={`h-3 w-3 shrink-0 rounded-sm ${className ?? ""}`}
+                    style={style}
+                  />
                   <span>{name}</span>
                 </div>
               ))}
@@ -807,28 +1247,37 @@ export default function Dashboard() {
 
           <Card title="Annual Energy Balance — Monthly Breakdown">
             <p className="text-xs text-slate-500 mb-2">
-              ISO 13790 monthly method — heating demand (kWh) per month.
-              Placeholder data shown.
+              ISO 13790 monthly method — heating and cooling demand (kWh/m²) per month.
+              {results ? " Live simulation results." : " Placeholder data shown."}
             </p>
-            <div className="grid grid-cols-12 gap-1 items-end h-24">
-              {[31, 18, 12, 6, 2, 0, 0, 0, 3, 8, 20, 28].map((v, i) => (
-                <div key={i} className="flex flex-col items-center gap-1">
-                  <div
-                    className="w-full rounded-sm bg-blue-500/60"
-                    style={{ height: `${(v / 31) * 80}px` }}
-                    title={`Month ${i + 1}: ${v} kWh`}
+            <div className="min-h-[220px] min-w-0 w-full touch-pan-y">
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart
+                  data={monthlyData}
+                  margin={{ top: 8, right: 20, left: 0, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#2d3748" />
+                  <XAxis
+                    dataKey="month"
+                    stroke="#64748b"
+                    tick={{ fontSize: 11, fill: "#94a3b8" }}
                   />
-                  <span className="text-[9px] text-slate-600">
-                    {["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"][i]}
-                  </span>
-                </div>
-              ))}
+                  <YAxis
+                    stroke="#64748b"
+                    tick={{ fontSize: 11, fill: "#94a3b8" }}
+                  />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }} />
+                  <Bar dataKey="heating" fill="#ef4444" name="Heating" />
+                  <Bar dataKey="cooling" fill="#3b82f6" name="Cooling" />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           </Card>
         </div>
 
         {/* ── RIGHT: KPIs & Results ───────────────────────── */}
-        <div className="relative flex flex-col gap-3">
+        <div className="relative flex min-h-0 flex-col gap-3">
           {isSimulating && (
             <SimulationOverlay label="Updating results…" />
           )}
@@ -844,47 +1293,128 @@ export default function Dashboard() {
               <KpiSkeleton />
               <KpiSkeleton />
             </>
+          ) : results ? (
+            <>
+              <KpiCard
+                icon={<Thermometer size={13} />}
+                label="Annual Heating"
+                value={results.kpis.annualHeatingKwhPerM2a.toFixed(2)}
+                unit="kWh/m²a"
+                target="≤ 15 kWh/m²a"
+                status={results.kpis.heatingStatus}
+                reason={results.kpis.heatingReason}
+                detailedReport={kpiDiagnostics(
+                  results.kpis,
+                  "heating",
+                  results.kpis.heatingDetailedReport,
+                )}
+                suggestions={results.kpis.heatingSuggestions}
+              />
+              <KpiCard
+                icon={<Sun size={13} />}
+                label="Annual Cooling"
+                value={results.kpis.annualCoolingKwhPerM2a.toFixed(2)}
+                unit="kWh/m²a"
+                target="≤ 15 kWh/m²a"
+                status={results.kpis.coolingStatus}
+                reason={results.kpis.coolingReason}
+                detailedReport={kpiDiagnostics(
+                  results.kpis,
+                  "cooling",
+                  results.kpis.coolingDetailedReport,
+                )}
+                suggestions={results.kpis.coolingSuggestions}
+              />
+              <KpiCard
+                icon={<Droplets size={13} />}
+                label="Condensation Risk"
+                value={results.kpis.winterHygieneLabel}
+                unit=""
+                status={results.kpis.winterHygieneStatus}
+                valueSize="compact"
+                reason={results.kpis.hygieneReason}
+                detailedReport={kpiDiagnostics(
+                  results.kpis,
+                  "hygiene",
+                  results.kpis.hygieneDetailedReport,
+                )}
+                suggestions={results.kpis.hygieneSuggestions}
+              />
+              <KpiCard
+                icon={<Sun size={13} />}
+                label="Summer Health Status"
+                value={results.kpis.summerHealthLabel}
+                unit=""
+                status={results.kpis.summerHealthStatus}
+                valueSize="compact"
+                reason={results.kpis.summerReason}
+                detailedReport={kpiDiagnostics(
+                  results.kpis,
+                  "summer",
+                  results.kpis.summerDetailedReport,
+                )}
+                suggestions={results.kpis.summerSuggestions}
+              />
+              <KpiCard
+                icon={<Wind size={13} />}
+                label="Effective U-Value"
+                value={
+                  results.kpis.effectiveUValue != null
+                    ? results.kpis.effectiveUValue.toFixed(2)
+                    : "—"
+                }
+                unit="W/m²K"
+                target="Ū < 0.15"
+                status={results.kpis.uValueStatus}
+                reason={results.kpis.uValueReason}
+                detailedReport={kpiDiagnostics(
+                  results.kpis,
+                  "uValue",
+                  results.kpis.uValueDetailedReport,
+                )}
+              />
+            </>
           ) : (
             <>
               <KpiCard
                 icon={<Thermometer size={13} />}
                 label="Annual Heating"
-                value="12.5"
+                value="—"
                 unit="kWh/m²a"
                 target="≤ 15 kWh/m²a"
-                status="pass"
+                status="neutral"
               />
               <KpiCard
                 icon={<Sun size={13} />}
                 label="Annual Cooling"
-                value="18.2"
+                value="—"
                 unit="kWh/m²a"
                 target="≤ 15 kWh/m²a"
-                status="fail"
+                status="neutral"
               />
               <KpiCard
                 icon={<Droplets size={13} />}
-                label="Winter Hygiene"
-                value="PASS - No Condensation"
+                label="Condensation Risk"
+                value="Run simulation"
                 unit=""
-                status="pass"
+                status="neutral"
                 valueSize="compact"
               />
               <KpiCard
                 icon={<Sun size={13} />}
                 label="Summer Health Status"
-                value="PASS - Lag: 10.5h, Mass: 3.2M J/m²K"
+                value="Run simulation"
                 unit=""
-                status="pass"
+                status="neutral"
                 valueSize="compact"
               />
               <KpiCard
                 icon={<Wind size={13} />}
                 label="Effective U-Value"
-                value="0.12"
+                value="—"
                 unit="W/m²K"
                 target="Ū < 0.15"
-                status="pass"
+                status="neutral"
               />
             </>
           )}
@@ -894,16 +1424,49 @@ export default function Dashboard() {
           >
             <Card title="Compliance Summary">
               <div className="space-y-2 text-sm">
-                {[
-                  { label: "RT within 10–12 band", pass: true },
-                  { label: "Inner surface > 17°C", pass: true },
-                  { label: "No interstitial condensation", pass: true },
-                  { label: "Thermal lag ≥ 10 h", pass: true },
-                  { label: "Heating ≤ 15 kWh/m²a", pass: true },
-                  { label: "Cooling ≤ 15 kWh/m²a", pass: false },
-                ].map(({ label, pass }) => (
+                {(results
+                  ? [
+                      {
+                        label: "RT within 10–12 band",
+                        pass: results.compliance.rtWithinBand,
+                      },
+                      {
+                        label: "Inner surface > 17°C",
+                        pass: results.compliance.innerSurfaceComfort,
+                      },
+                      {
+                        label: "No interstitial condensation",
+                        pass: results.compliance.noCondensation,
+                      },
+                      {
+                        label: "Thermal lag ≥ 10 h",
+                        pass: results.compliance.thermalLagCompliant,
+                      },
+                      {
+                        label: "Heating ≤ 15 kWh/m²a",
+                        pass: results.compliance.heatingCompliant,
+                      },
+                      {
+                        label: "Cooling ≤ 15 kWh/m²a",
+                        pass: results.compliance.coolingCompliant,
+                      },
+                    ]
+                  : [
+                      { label: "RT within 10–12 band", pass: null },
+                      { label: "Inner surface > 17°C", pass: null },
+                      { label: "No interstitial condensation", pass: null },
+                      { label: "Thermal lag ≥ 10 h", pass: null },
+                      { label: "Heating ≤ 15 kWh/m²a", pass: null },
+                      { label: "Cooling ≤ 15 kWh/m²a", pass: null },
+                    ]
+                ).map(({ label, pass }) => (
                   <div key={label} className="flex items-center gap-2">
-                    {pass ? (
+                    {pass == null ? (
+                      <AlertTriangle
+                        size={14}
+                        className="text-slate-500 shrink-0"
+                      />
+                    ) : pass ? (
                       <CheckCircle2
                         size={14}
                         className="text-emerald-400 shrink-0"
@@ -911,7 +1474,15 @@ export default function Dashboard() {
                     ) : (
                       <XCircle size={14} className="text-red-400 shrink-0" />
                     )}
-                    <span className={pass ? "text-slate-300" : "text-red-300"}>
+                    <span
+                      className={
+                        pass == null
+                          ? "text-slate-500"
+                          : pass
+                            ? "text-slate-300"
+                            : "text-red-300"
+                      }
+                    >
                       {label}
                     </span>
                   </div>
@@ -927,8 +1498,10 @@ export default function Dashboard() {
             <div className="text-2xl font-bold text-slate-100 tabular-nums">
               {isSimulating ? (
                 <span className="inline-block h-8 w-32 animate-pulse rounded bg-slate-700" />
+              ) : results ? (
+                results.kpis.thermalMassJPerM2K.toFixed(2)
               ) : (
-                "3,994,200"
+                "—"
               )}
             </div>
             <div className="text-xs text-slate-500 mt-0.5">
@@ -936,7 +1509,9 @@ export default function Dashboard() {
             </div>
             <div className="mt-2 text-sm text-slate-300">
               Thermal Lag:{" "}
-              <span className="font-semibold text-amber-400">10.3 h</span>
+              <span className="font-semibold text-amber-400">
+                {results ? `${results.kpis.thermalLagHours.toFixed(2)} h` : "—"}
+              </span>
             </div>
           </Card>
         </div>

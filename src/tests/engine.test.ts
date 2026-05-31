@@ -18,6 +18,8 @@ import {
   calculateVentilationLossCoefficient,
   calculateMonthlyUtilizationFactor,
   calculateCoolingUtilizationFactor,
+  calculateAnnualHeatingDemand,
+  calculateProjectEnergyBalance,
   MAGNUS_A,
   MAGNUS_B,
   MAGNUS_BASE_PA,
@@ -28,7 +30,7 @@ import { extractConstructionParts } from "../bim/ifcImporter";
 import { createTestDb, execSqlFile } from "./dbAdapter";
 
 const SCHEMA_PATH = path.join(__dirname, "../../db/schema.sql");
-const SEED_MATERIALS_PATH = path.join(__dirname, "../../db/seed_materials.sql");
+const SEED_CORE_PATH = path.join(__dirname, "../../db/seed_core.sql");
 const SEED_CLIMATE_PATH = path.join(__dirname, "../../db/seed_climate.sql");
 
 let db: ReturnType<typeof createTestDb>["db"];
@@ -49,7 +51,7 @@ beforeAll(async () => {
 
   // Boot schema (all statements including ALTER TABLE run fine on a fresh DB)
   execSqlFile(raw, SCHEMA_PATH);
-  execSqlFile(raw, SEED_MATERIALS_PATH);
+  execSqlFile(raw, SEED_CORE_PATH);
   execSqlFile(raw, SEED_CLIMATE_PATH);
 
   // --- Insert test project ---
@@ -214,7 +216,7 @@ describe("Block 2: Hygrothermal & Condensation Risk", () => {
       syntheticProfile as { temperatures: number[]; rt: number },
       50
     );
-    expect(result.isHygieneSafe).toBe(false);
+    expect(result.riskZones.length).toBeGreaterThan(0);
     const flaggedIndices = result.riskZones.map((z) => z.interfaceIndex);
     expect(flaggedIndices).toContain(2);
   });
@@ -229,6 +231,8 @@ describe("Block 2: Hygrothermal & Condensation Risk", () => {
     expect(health.hygiene).toBeDefined();
     expect(typeof health.hygiene.isHygieneSafe).toBe("boolean");
     expect(typeof health.hygiene.dewPointC).toBe("number");
+    expect(health.hygiene.glaser).toBeDefined();
+    expect(typeof health.hygiene.glaser.totalSdM).toBe("number");
     // compliant = rtWithinBand && comfortCheck && isHygieneSafe
     expect(health.compliant).toBe(
       health.rtWithinBand && health.comfortCheck && health.hygiene.isHygieneSafe
@@ -240,18 +244,26 @@ describe("Block 2: Hygrothermal & Condensation Risk", () => {
 // BLOCK 3: Visualization Pipeline (Task 6)
 // ============================================================
 describe("Block 3: Visualization Data Pipeline", () => {
-  it("getTemperatureProfileChartData: last node cumulativeR equals RT", async () => {
+  it("getTemperatureProfileChartData: last node cumulativeThicknessMm equals total wall depth", async () => {
     const nodes = await getTemperatureProfileChartData(partId, db, 20, -10, 50);
-    const perf = await calculatePartPerformance(partId, db);
 
     expect(nodes.length).toBeGreaterThan(2);
     const lastNode = nodes[nodes.length - 1]!;
-    expect(lastNode.cumulativeR).toBeCloseTo(perf.rt, 5);
+    expect(lastNode.cumulativeThicknessMm).toBeCloseTo(555, 0);
   });
 
-  it("getTemperatureProfileChartData: first node cumulativeR is 0", async () => {
+  it("getTemperatureProfileChartData: first node cumulativeThicknessMm is 0", async () => {
     const nodes = await getTemperatureProfileChartData(partId, db, 20, -10, 50);
-    expect(nodes[0]!.cumulativeR).toBe(0);
+    expect(nodes[0]!.cumulativeThicknessMm).toBe(0);
+  });
+
+  it("getTemperatureProfileChartData: cumulativeThicknessMm increases monotonically", async () => {
+    const nodes = await getTemperatureProfileChartData(partId, db, 20, -10, 50);
+    for (let i = 1; i < nodes.length; i++) {
+      expect(nodes[i]!.cumulativeThicknessMm).toBeGreaterThanOrEqual(
+        nodes[i - 1]!.cumulativeThicknessMm
+      );
+    }
   });
 
   it("getTemperatureProfileChartData: node count equals temperatures array length", async () => {
@@ -293,6 +305,15 @@ describe("Block 3: Visualization Data Pipeline", () => {
     expect(nodes[3]!.thicknessMm).toBeCloseTo(240, 5);
     expect(nodes[4]!.thicknessMm).toBeCloseTo(300, 5);
     expect(nodes[nodes.length - 1]!.thicknessMm).toBeNull();
+  });
+
+  it("getTemperatureProfileChartData: nodes include Glaser vapor pressures", async () => {
+    const nodes = await getTemperatureProfileChartData(partId, db, 20, -10, 50);
+    for (const node of nodes) {
+      expect(node.vaporPressurePa).toBeDefined();
+      expect(node.saturationPressurePa).toBeDefined();
+    }
+    expect(nodes[0]!.vaporPressurePa).toBeGreaterThan(nodes[nodes.length - 1]!.vaporPressurePa!);
   });
 });
 
@@ -433,6 +454,44 @@ describe("Block 5: Annual Energy Balance", () => {
     const etaHeating = calculateMonthlyUtilizationFactor(gamma, 50);
     const etaCooling = calculateCoolingUtilizationFactor(gamma, 50);
     expect(etaHeating).toBeCloseTo(etaCooling, 6);
+  });
+});
+
+// ============================================================
+// BLOCK 7: Task 14.2 — Unit corrections
+// ============================================================
+describe("Block 7: Task 14.2 unit corrections", () => {
+  it("annual heating: specific demand equals monthly sum / TFA once", async () => {
+    raw
+      .prepare(
+        `UPDATE projects SET climate_zone_id = 2, treated_floor_area_m2 = 150,
+         interior_volume_m3 = 375, ventilation_ach = 0.3, hrv_efficiency = 0.85,
+         internal_heat_gains_w_m2 = 2.1 WHERE id = ?`
+      )
+      .run(projectId);
+
+    const heating = await calculateAnnualHeatingDemand(projectId, db);
+    const monthSum = heating.months.reduce((s, m) => s + m.netHeatingDemandKwh, 0);
+    const perf = await calculatePartPerformance(partId, db);
+
+    expect(heating.annualDemandKwh).toBeCloseTo(monthSum, 4);
+    expect(perf.uValue).toBeCloseTo(1 / perf.rt, 5);
+    expect(heating.specificDemandKwhPerM2a).toBeCloseTo(monthSum / 150, 4);
+    expect(heating.specificDemandKwhPerM2a).toBeCloseTo(
+      heating.annualDemandKwh / 150,
+      4
+    );
+    // Must not be double-divided (e.g. ~0.08 when monthSum ≈ 12.5 kWh is treated as specific)
+    expect(heating.specificDemandKwhPerM2a).toBeGreaterThan(0.5);
+    expect(heating.specificDemandKwhPerM2a).toBeLessThan(50);
+  });
+
+  it("thermal lag for brick/mineral wool wall is 5–30 hours", async () => {
+    const lag = await calculateThermalLag(partId, db, 25, 32);
+    // Brick storage layer h = 2λ/d ≈ 10 W/m²·K → τ ≈ 11 h (not ~876 h with assembly U)
+    expect(lag.tauHours).toBeCloseTo(11.1, 0);
+    expect(lag.tauHours).toBeGreaterThan(5);
+    expect(lag.tauHours).toBeLessThan(30);
   });
 });
 

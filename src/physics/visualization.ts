@@ -1,5 +1,5 @@
 import { INNER_SURFACE_COMFORT_MIN_C, R_SE_WALL_VERTICAL, R_SI_WALL_VERTICAL } from "./constants";
-import { checkCondensationRisk } from "./hygrothermal";
+import { evaluateWinterHygiene } from "./hygiene";
 import {
   calculateTemperatureProfile,
   fetchOrderedLayerRows,
@@ -15,28 +15,33 @@ function chartNodeMeta(
   index: number,
   rows: LayerThermalRow[],
   layerResistances: number[]
-): Pick<TemperatureProfileChartNode, "label" | "layerResistanceM2K"> {
+): Pick<TemperatureProfileChartNode, "label" | "interfaceName" | "layerResistanceM2K"> {
   const layerCount = rows.length;
+  const asLayerInterfaceName = (name: string): string =>
+    /\blayer\b/i.test(name) ? name : `${name} Layer`;
 
   if (index === 0) {
-    return { label: "Indoor air", layerResistanceM2K: 0 };
+    return { label: "Indoor air", interfaceName: "Indoor Air", layerResistanceM2K: 0 };
   }
   if (index === 1) {
     return {
       label: "Inner surface (Rsi)",
+      interfaceName: "Inner Surface",
       layerResistanceM2K: R_SI_WALL_VERTICAL,
     };
   }
   if (index >= 2 && index <= 1 + layerCount) {
     const layerIdx = index - 2;
+    const layerName = rows[layerIdx]!.material_name;
     return {
-      label: rows[layerIdx]!.material_name,
+      label: layerName,
+      interfaceName: asLayerInterfaceName(layerName),
       layerResistanceM2K: layerResistances[layerIdx]!,
     };
   }
-  // Final node is outdoor air after the exterior surface film (R_se).
   return {
     label: "Outdoor air",
+    interfaceName: "Outdoor Air",
     layerResistanceM2K: R_SE_WALL_VERTICAL,
   };
 }
@@ -65,11 +70,7 @@ interface LayerWithMaterialRow {
 
 /**
  * Builds chart data for a steady-state temperature profile across the wall
- * assembly. Each node corresponds to one interface (air nodes included) and
- * carries the cumulative thermal resistance as the x-axis value.
- *
- * Resistance series (left to right): R_si, R_layer_0, …, R_layer_n, R_se
- * Node 0 (indoor air) starts at cumulativeR = 0.
+ * assembly. X-axis is cumulative physical depth (mm) from the indoor side.
  */
 export async function getTemperatureProfileChartData(
   partId: number,
@@ -84,25 +85,38 @@ export async function getTemperatureProfileChartData(
   const profile = await calculateTemperatureProfile(partId, db, tin, tout);
   const { temperatures } = profile;
 
-  const hygieneResult = checkCondensationRisk(profile, rhIn);
-  const { dewPointC } = hygieneResult;
+  const hygieneResult = evaluateWinterHygiene(profile, rows, tin, tout, rhIn);
+  const { dewPointC, glaser } = hygieneResult;
 
   const resistanceSeries = [R_SI_WALL_VERTICAL, ...layerResistances, R_SE_WALL_VERTICAL];
 
   const nodes: TemperatureProfileChartNode[] = [];
   let cumR = 0;
+  let cumThicknessMm = 0;
 
   for (let i = 0; i < temperatures.length; i++) {
-    const { label, layerResistanceM2K } = chartNodeMeta(i, rows, layerResistances);
+    const { label, interfaceName, layerResistanceM2K } = chartNodeMeta(i, rows, layerResistances);
+    const glaserNode = glaser.nodes[i];
+    const layerThicknessMm = chartNodeThicknessMm(i, rows);
+
     nodes.push({
+      cumulativeThicknessMm: glaserNode?.cumulativeThicknessMm ?? cumThicknessMm,
       cumulativeR: cumR,
+      nodeIndex: i,
       interfaceTemperature: temperatures[i]!,
       indoorDewPoint: dewPointC,
       comfortThreshold: INNER_SURFACE_COMFORT_MIN_C,
       label,
+      interfaceName,
       layerResistanceM2K,
-      thicknessMm: chartNodeThicknessMm(i, rows),
+      thicknessMm: layerThicknessMm,
+      vaporPressurePa: glaserNode?.vaporPressurePa,
+      saturationPressurePa: glaserNode?.saturationPressurePa,
     });
+
+    if (layerThicknessMm != null) {
+      cumThicknessMm += layerThicknessMm;
+    }
     if (i < resistanceSeries.length) {
       cumR += resistanceSeries[i]!;
     }

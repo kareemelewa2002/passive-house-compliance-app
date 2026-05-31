@@ -204,9 +204,14 @@ export async function calculateAnnualHeatingDemand(
     }
 
     // --- Transmission losses ---
-    // HD is in W/K; multiply by ΔT (K) and hours to get Wh, then convert to kWh
+    // HD is in W/K; multiply by ΔT (K) and hours to get Wh, then convert to kWh.
+    // Scale HD to treated floor area when modeled envelope area is smaller (demo wall only).
     const projectLoss = await calculateProjectTotalLoss(projectId, db, profile.indoorTin, avgTout);
-    const hdWPerK = projectLoss.totalHdWPerK;
+    const areaScale =
+      projectLoss.totalAreaM2 > 0
+        ? profile.treatedFloorAreaM2 / projectLoss.totalAreaM2
+        : 1;
+    const hdWPerK = projectLoss.totalHdWPerK * areaScale;
     const transmissionLossWh = hdWPerK * deltaT * hoursInMonth;
     const transmissionLossKwh = transmissionLossWh / WH_PER_KWH;
 
@@ -267,14 +272,15 @@ export async function calculateAnnualHeatingDemand(
     });
   }
 
-  const specificDemand = totalAnnualKwh / profile.treatedFloorAreaM2;
+  // Specific demand (kWh/m²·a): divide absolute annual total by TFA exactly once.
+  const specificDemandKwhPerM2a = totalAnnualKwh / profile.treatedFloorAreaM2;
 
   return {
     projectId,
     annualDemandKwh: totalAnnualKwh,
-    specificDemandKwhPerM2a: specificDemand,
+    specificDemandKwhPerM2a,
     meetsPassiveHouseStandard:
-      specificDemand <= PASSIVE_HOUSE_HEATING_DEMAND_THRESHOLD_KWH_M2A,
+      specificDemandKwhPerM2a <= PASSIVE_HOUSE_HEATING_DEMAND_THRESHOLD_KWH_M2A,
     months: monthlyResults,
   };
 }
@@ -362,7 +368,11 @@ export async function calculateAnnualCoolingDemand(
 
     // --- Natural cooling via transmission (heat escaping through envelope) ---
     const projectLoss = await calculateProjectTotalLoss(projectId, db, profile.coolingSetpointC, avgTout);
-    const hdWPerK = projectLoss.totalHdWPerK;
+    const areaScale =
+      projectLoss.totalAreaM2 > 0
+        ? profile.treatedFloorAreaM2 / projectLoss.totalAreaM2
+        : 1;
+    const hdWPerK = projectLoss.totalHdWPerK * areaScale;
     const transmissionLossKwh = (hdWPerK * deltaTCooling * hoursInMonth) / WH_PER_KWH;
 
     // --- Natural cooling via ventilation ---
@@ -421,14 +431,14 @@ export async function calculateAnnualCoolingDemand(
     });
   }
 
-  const specificDemand = totalAnnualKwh / profile.treatedFloorAreaM2;
+  const specificDemandKwhPerM2a = totalAnnualKwh / profile.treatedFloorAreaM2;
 
   return {
     projectId,
     annualDemandKwh: totalAnnualKwh,
-    specificDemandKwhPerM2a: specificDemand,
+    specificDemandKwhPerM2a,
     meetsPassiveHouseStandard:
-      specificDemand <= PASSIVE_HOUSE_COOLING_DEMAND_THRESHOLD_KWH_M2A,
+      specificDemandKwhPerM2a <= PASSIVE_HOUSE_COOLING_DEMAND_THRESHOLD_KWH_M2A,
     months: monthlyResults,
   };
 }

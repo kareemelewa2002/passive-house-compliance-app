@@ -7,7 +7,7 @@ import {
   SUMMER_LAG_MIN_HOURS,
   SUMMER_MASS_MIN_J_PER_M2K,
 } from "./constants";
-import { checkCondensationRisk } from "./hygrothermal";
+import { evaluateWinterHygiene } from "./hygiene";
 import {
   calculateHeatAccumulation,
   calculatePartPerformance,
@@ -42,11 +42,12 @@ export async function getWinterHealth(
 
   const perf = await calculatePartPerformance(partId, db);
   const profile = await calculateTemperatureProfile(partId, db, tin, tout);
+  const rows = await fetchOrderedLayerRows(partId, db);
 
   const rtWithinBand = perf.rt >= PASSIVE_RT_MIN && perf.rt <= PASSIVE_RT_MAX;
   const innerSurfaceTemp = profile.temperatures[1]!;
   const comfortCheck = innerSurfaceTemp > INNER_SURFACE_COMFORT_MIN_C;
-  const hygiene = checkCondensationRisk(profile, rhIn);
+  const hygiene = evaluateWinterHygiene(profile, rows, tin, tout, rhIn);
 
   return {
     rt: perf.rt,

@@ -54,6 +54,22 @@ export const MAGNUS_BASE_PA = 610.94;
 /** Default indoor relative humidity (%) used when no project value is set. */
 export const DEFAULT_INDOOR_RH_PCT = 50.0;
 
+/** Winter outdoor relative humidity for Glaser boundary (EN ISO 13788). */
+export const OUTDOOR_RH_WINTER = 0.8;
+
+// ---------------------------------------------------------------------------
+// Glaser (EN ISO 13788) Magnus–Tetens: P_sat = 610.5 * exp(a * T / (T + b))
+// ---------------------------------------------------------------------------
+
+/** Glaser Magnus coefficient a — dimensionless. */
+export const GLASER_MAGNUS_A = 17.27;
+
+/** Glaser Magnus coefficient b — units: °C. */
+export const GLASER_MAGNUS_B = 237.3;
+
+/** Glaser base saturation vapor pressure at 0 °C (Pa). */
+export const GLASER_MAGNUS_BASE_PA = 610.5;
+
 /**
  * Orientation convention: 0° = North, 90° = East, 180° = South, 270° = West.
  * Used by the trigonometric directional irradiance interpolation engine.
