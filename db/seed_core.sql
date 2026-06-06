@@ -61,4 +61,48 @@ REPLACE INTO window_typologies (
   (4, 'Triple Glazed Argon', 0.80, 1.05, 0.035, 0.50, 0.25),        -- Uw ~= 0.8 W/m²K
   (5, 'PH-Certified Triple Wood', 0.70, 0.85, 0.030, 0.50, 0.25);   -- Uw ~= 0.7 W/m²K
 
+-- ---------------------------------------------------------------------------
+-- MATERIALS (ASHRAE / European expansion, IDs 107-110, 115-117, 125-127, 133-137, 144-145)
+-- ---------------------------------------------------------------------------
+REPLACE INTO materials (
+  id, name, lambda_w_mk, density_kg_m3, specific_heat_j_kgk,
+  vapor_diffusion_resistance_mu, color_hex
+) VALUES
+  (107, 'Phenolic Foam', 0.022, 40, 1400, 50, '#E8EAF6'),
+  (108, 'Foamglas (Cellular Glass)', 0.045, 140, 840, 100000, '#CFD8DC'),
+  (109, 'Aerogel Blanket', 0.015, 180, 1000, 3, '#B3E5FC'),
+  (110, 'Hempcrete', 0.080, 300, 1600, 5, '#C5E1A5'),
+  (115, 'Rammed Earth', 1.50, 2000, 840, 15, '#A1887F'),
+  (116, 'Natural Stone (Granite/Limestone)', 2.80, 2600, 900, 50, '#9E9E9E'),
+  (117, 'Concrete Block (CMU)', 0.51, 1400, 880, 15, '#BDBDBD'),
+  (125, 'Aluminum Sheet', 160.0, 2700, 900, 100000, '#B0BEC5'),
+  (126, 'Steel Structural Framing', 50.0, 7850, 450, 100000, '#78909C'),
+  (127, 'Zinc Cladding', 110.0, 7130, 380, 100000, '#90A4AE'),
+  (133, 'Ceramic Tile', 1.30, 2300, 840, 50, '#ECEFF1'),
+  (134, 'Hardwood Flooring', 0.17, 700, 1600, 50, '#8D6E63'),
+  (135, 'MDF', 0.14, 750, 1600, 50, '#A1887F'),
+  (136, 'Cork Board', 0.045, 120, 1800, 3, '#BCAAA4'),
+  (137, 'Lime Hemp Insulation', 0.060, 35, 1600, 2, '#DCEDC8'),
+  (144, 'EPDM Membrane', 0.25, 1200, 2000, 100000, '#424242'),
+  (145, 'Copper Cladding', 380.0, 8960, 385, 100000, '#B87333');
+
+-- ---------------------------------------------------------------------------
+-- THERMAL BRIDGES (expansion, IDs 108-111)
+-- ---------------------------------------------------------------------------
+REPLACE INTO thermal_bridges (id, name, linear_coefficient_psi) VALUES
+  (108, 'Parapet Wall Junction', 0.25),
+  (109, 'Structural Steel Penetration', 0.35),
+  (110, 'Corner Junction (External)', 0.15),
+  (111, 'Intermediate Floor Edge (Uninsulated)', 0.20);
+
+-- ---------------------------------------------------------------------------
+-- WINDOW TYPOLOGIES (expansion, IDs 6-8)
+-- ---------------------------------------------------------------------------
+REPLACE INTO window_typologies (
+  id, name, u_glazing, u_frame, psi_spacer, g_value, frame_fraction
+) VALUES
+  (6, 'Double Glazed Low-E Argon', 0.90, 1.10, 0.038, 0.55, 0.22),       -- Uw ~= 0.95 W/m²K
+  (7, 'Quadruple Glazed Krypton', 0.45, 0.75, 0.030, 0.45, 0.26),          -- Uw ~= 0.55 W/m²K
+  (8, 'Aluminum Frame Thermal Break', 1.10, 1.80, 0.042, 0.58, 0.28);     -- Uw ~= 1.35 W/m²K
+
 COMMIT;

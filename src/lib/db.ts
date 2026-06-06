@@ -63,7 +63,10 @@ function ensureWindowTypologies(raw: Database.Database): void {
       (2, 'Double Glazed Air', 2.70, 2.40, 0.045, 0.75, 0.20),
       (3, 'Double Glazed Argon', 1.20, 1.45, 0.040, 0.60, 0.24),
       (4, 'Triple Glazed Argon', 0.80, 1.05, 0.035, 0.50, 0.25),
-      (5, 'PH-Certified Triple Wood', 0.70, 0.85, 0.030, 0.50, 0.25)
+      (5, 'PH-Certified Triple Wood', 0.70, 0.85, 0.030, 0.50, 0.25),
+      (6, 'Double Glazed Low-E Argon', 0.90, 1.10, 0.038, 0.55, 0.22),
+      (7, 'Quadruple Glazed Krypton', 0.45, 0.75, 0.030, 0.45, 0.26),
+      (8, 'Aluminum Frame Thermal Break', 1.10, 1.80, 0.042, 0.58, 0.28)
   `);
 }
 

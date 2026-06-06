@@ -9,6 +9,8 @@ import {
   type SimulationKpis,
   type SimulationResult,
 } from "./actions";
+import IfcViewer from "../components/IfcViewer";
+import type { IfcExtractedData } from "../lib/ifcTypes";
 import { resolveKpiDiagnosticLines } from "../lib/kpiDiagnostics";
 import {
   LineChart,
@@ -674,6 +676,8 @@ export default function Dashboard() {
   const [materials, setMaterials] = useState<MaterialOption[]>([]);
   const [wallLayers, setWallLayers] = useState<WallLayerState[]>(DEFAULT_WALL_LAYERS);
   const [nextLayerId, setNextLayerId] = useState(DEFAULT_WALL_LAYERS.length + 1);
+  const [ifcImportNotice, setIfcImportNotice] = useState<string | null>(null);
+  const [ifcImportIsWarning, setIfcImportIsWarning] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -809,6 +813,60 @@ export default function Dashboard() {
       setErrors(validateInputs(next, climateZones, windowTypologies));
       return next;
     });
+  }
+
+  function handleIfcModelParsed(data: IfcExtractedData) {
+    const patch: Partial<DashboardInputs> = {};
+    if (data.treatedFloorAreaM2 > 0) {
+      patch.treatedFloorAreaM2 = Math.round(data.treatedFloorAreaM2 * 100) / 100;
+    }
+    if (data.interiorVolumeM3 > 0) {
+      patch.interiorVolumeM3 = Math.round(data.interiorVolumeM3 * 100) / 100;
+    }
+    if (data.windowAreaM2 >= 0) {
+      patch.windowAreaM2 = Math.round(data.windowAreaM2 * 100) / 100;
+    }
+    if (data.dominantWindowOrientationDeg != null) {
+      patch.orientationDeg = data.dominantWindowOrientationDeg;
+    }
+    if (Object.keys(patch).length > 0) {
+      updateInputs(patch);
+    }
+
+    if (data.wallLayers.length > 0) {
+      setWallLayers(
+        data.wallLayers.map((layer, index) => ({
+          id: index + 1,
+          materialId: layer.materialId,
+          name: layer.name,
+          thickness_mm: layer.thickness_mm,
+        })),
+      );
+      setNextLayerId(data.wallLayers.length + 1);
+    }
+
+    if (data.needsManualVerification) {
+      setIfcImportIsWarning(true);
+      setIfcImportNotice(
+        `IFC import completed with unmatched materials (${data.unmatchedMaterials.join(", ")}). Default DB materials were kept — please verify wall layers manually.`,
+      );
+      return;
+    }
+
+    setIfcImportIsWarning(false);
+    const tfaLabel =
+      data.treatedFloorAreaM2 > 0
+        ? `${data.treatedFloorAreaM2.toFixed(1)} m² TFA`
+        : "geometry loaded";
+    setIfcImportNotice(
+      `IFC import applied: ${tfaLabel}, ${data.interiorVolumeM3.toFixed(1)} m³ volume, ${data.windowAreaM2.toFixed(1)} m² window area${
+        data.dominantWindowOrientationDeg != null
+          ? `, ${data.dominantWindowOrientationDeg}° dominant window orientation`
+          : ""
+      }${
+        data.wallLayers.length > 0 ? `, ${data.wallLayers.length} wall layer(s)` : ""
+      }.`,
+    );
   }
 
   async function handleRunSimulation() {
@@ -1158,6 +1216,28 @@ export default function Dashboard() {
           {isSimulating && (
             <SimulationOverlay label="Running simulation…" />
           )}
+
+          <IfcViewer
+            materials={materials}
+            onModelParsed={handleIfcModelParsed}
+            disabled={isSimulating}
+            treatedFloorAreaM2={inputs.treatedFloorAreaM2}
+            interiorVolumeM3={inputs.interiorVolumeM3}
+            windowAreaM2={inputs.windowAreaM2}
+          />
+
+          {ifcImportNotice && (
+            <p
+              className={`text-xs rounded-md px-3 py-2 border ${
+                ifcImportIsWarning
+                  ? "text-amber-300 bg-amber-950/40 border-amber-800"
+                  : "text-emerald-300 bg-emerald-950/40 border-emerald-800"
+              }`}
+            >
+              {ifcImportNotice}
+            </p>
+          )}
+
           <Card title="Temperature & Vapor Profile" className="min-w-0">
             <p className="text-xs text-slate-500 mb-3">
               Equidistant interface plotting on X-axis; tooltip preserves exact
