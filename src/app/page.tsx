@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   fetchAllMaterialsAction,
   getClimateZonesAction,
@@ -13,6 +13,13 @@ import IfcViewer from "../components/IfcViewer";
 import type { IfcExtractedData } from "../lib/ifcTypes";
 import { resolveKpiDiagnosticLines } from "../lib/kpiDiagnostics";
 import {
+  BUILDING_ARCHETYPES,
+  wallLayersFromArchetype,
+  type BuildingArchetype,
+} from "../lib/buildingArchetypes";
+import { calculateViabilityMetrics } from "../physics/viability";
+import {
+  ComposedChart,
   LineChart,
   Line,
   BarChart,
@@ -25,6 +32,7 @@ import {
   ResponsiveContainer,
   Legend,
 } from "recharts";
+import Link from "next/link";
 import {
   Thermometer,
   Wind,
@@ -37,6 +45,9 @@ import {
   Loader2,
   Trash2,
   ChevronDown,
+  FileDown,
+  FlaskConical,
+  CloudUpload,
 } from "lucide-react";
 
 // ── Static placeholder data ──────────────────────────────────────────────────
@@ -48,12 +59,25 @@ type ProfileChartPoint = {
   cumulativeThicknessMm: number;
   temp: number;
   dewPoint: number;
+  /** Local dew point (°C) at each interface, from Magnus inversion of per-node Glaser vapor pressure. */
+  dewPointTemp?: number;
   label: string;
   layerResistanceM2K: number;
   thicknessMm: number | null;
   vaporPressurePa?: number;
   saturationPressurePa?: number;
 };
+
+/**
+ * Compute local dew point (°C) from vapor pressure using EN ISO 13788 (Glaser)
+ * Magnus constants: T_dp = b·ln(pv/P0) / (a − ln(pv/P0)).
+ * Used only for static placeholder data; live simulation data comes from the engine.
+ */
+function glaserDewPointC(vaporPressurePa: number): number {
+  const a = 17.27, b = 237.3, p0 = 610.5;
+  const ratio = Math.log(vaporPressurePa / p0);
+  return (b * ratio) / (a - ratio);
+}
 
 const PROFILE_DATA: ProfileChartPoint[] = [
   {
@@ -63,6 +87,7 @@ const PROFILE_DATA: ProfileChartPoint[] = [
     cumulativeThicknessMm: 0,
     temp: 20.0,
     dewPoint: 9.3,
+    dewPointTemp: glaserDewPointC(1169),
     label: "Indoor air",
     layerResistanceM2K: 0,
     thicknessMm: null,
@@ -76,6 +101,7 @@ const PROFILE_DATA: ProfileChartPoint[] = [
     cumulativeThicknessMm: 0,
     temp: 19.1,
     dewPoint: 9.3,
+    dewPointTemp: glaserDewPointC(1100),
     label: "Inner surface (Rsi)",
     layerResistanceM2K: 0.13,
     thicknessMm: null,
@@ -89,6 +115,7 @@ const PROFILE_DATA: ProfileChartPoint[] = [
     cumulativeThicknessMm: 15,
     temp: 18.9,
     dewPoint: 9.3,
+    dewPointTemp: glaserDewPointC(1080),
     label: "Gypsum Plaster",
     layerResistanceM2K: 0.03,
     thicknessMm: 15,
@@ -102,6 +129,7 @@ const PROFILE_DATA: ProfileChartPoint[] = [
     cumulativeThicknessMm: 255,
     temp: 18.1,
     dewPoint: 9.3,
+    dewPointTemp: glaserDewPointC(950),
     label: "Solid Brick",
     layerResistanceM2K: 0.2,
     thicknessMm: 240,
@@ -115,6 +143,7 @@ const PROFILE_DATA: ProfileChartPoint[] = [
     cumulativeThicknessMm: 555,
     temp: 9.5,
     dewPoint: 9.3,
+    dewPointTemp: glaserDewPointC(620),
     label: "Mineral Wool",
     layerResistanceM2K: 7.5,
     thicknessMm: 300,
@@ -128,6 +157,7 @@ const PROFILE_DATA: ProfileChartPoint[] = [
     cumulativeThicknessMm: 555,
     temp: -10.0,
     dewPoint: 9.3,
+    dewPointTemp: glaserDewPointC(286),
     label: "Outdoor air",
     layerResistanceM2K: 0.04,
     thicknessMm: null,
@@ -136,7 +166,13 @@ const PROFILE_DATA: ProfileChartPoint[] = [
   },
 ];
 
-type MaterialOption = { id: number; name: string; type: string };
+type MaterialOption = {
+  id: number;
+  name: string;
+  type: string;
+  costPerM3: number | null;
+  carbonPerM3: number | null;
+};
 
 type WallLayerState = {
   id: number;
@@ -203,6 +239,12 @@ function TemperatureProfileTooltip({
         Temperature:{" "}
         <span className="tabular-nums text-blue-300">{safeFixed(pt.temp, 1)} °C</span>
       </p>
+      {pt.dewPointTemp != null && (
+        <p className="text-slate-400">
+          Local dew point:{" "}
+          <span className="tabular-nums text-cyan-300">{safeFixed(pt.dewPointTemp, 1)} °C</span>
+        </p>
+      )}
       <p className="text-slate-400">
         Cumulative R:{" "}
         <span className="tabular-nums text-violet-300">
@@ -264,8 +306,11 @@ type DashboardInputs = {
   indoorRhPercent: number;
   windowTypologyId: number;
   windowAreaM2: number;
+  shadingFactorPct: number;
+  /** Background ventilation rate (ACH). Effective infiltration for heat-loss calc. */
   ach: number;
-  hrvEfficiencyPercent: number;
+  /** MVHR heat-recovery efficiency (0–100 %). Single unified efficiency field. */
+  mvhrEfficiencyPercent: number;
 };
 
 type InputErrors = Partial<Record<keyof DashboardInputs, string>>;
@@ -280,8 +325,9 @@ const DEFAULT_INPUTS: DashboardInputs = {
   indoorRhPercent: 50,
   windowTypologyId: 1,
   windowAreaM2: 12,
+  shadingFactorPct: 0,
   ach: 0.3,
-  hrvEfficiencyPercent: 85,
+  mvhrEfficiencyPercent: 90,
 };
 
 function numberInputValue(n: number): string | number {
@@ -354,12 +400,12 @@ function validateInputs(
     errors.ach = "ACH must be greater than 0.";
   }
 
-  if (!Number.isFinite(state.hrvEfficiencyPercent)) {
-    errors.hrvEfficiencyPercent = "Enter a valid HRV efficiency.";
-  } else if (state.hrvEfficiencyPercent < 0) {
-    errors.hrvEfficiencyPercent = "HRV efficiency must be at least 0%.";
-  } else if (state.hrvEfficiencyPercent > 100) {
-    errors.hrvEfficiencyPercent = "HRV efficiency must be at most 100%.";
+  if (!Number.isFinite(state.mvhrEfficiencyPercent)) {
+    errors.mvhrEfficiencyPercent = "Enter a valid MVHR efficiency.";
+  } else if (state.mvhrEfficiencyPercent < 0) {
+    errors.mvhrEfficiencyPercent = "MVHR efficiency must be at least 0%.";
+  } else if (state.mvhrEfficiencyPercent > 100) {
+    errors.mvhrEfficiencyPercent = "MVHR efficiency must be at most 100%.";
   }
 
   return errors;
@@ -448,6 +494,38 @@ function selectClass(disabled = false, hasError = false) {
   const border = hasError ? "border-red-500" : "border-slate-600";
   const focus = hasError ? "focus:border-red-500" : "focus:border-blue-500";
   return `w-48 rounded-md border ${border} bg-slate-900 px-2 py-1 text-sm text-slate-200 ${focus} focus:outline-none${disabled ? " opacity-60 cursor-not-allowed" : ""}`;
+}
+
+function ArchetypeCard({
+  archetype,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  archetype: BuildingArchetype;
+  selected: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      disabled={disabled}
+      className={`group rounded-xl border bg-slate-800/60 p-3 text-left transition-all duration-200 hover:scale-[1.03] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:scale-100 ${
+        selected
+          ? "border-blue-400 ring-1 ring-blue-400/50 shadow-md shadow-blue-900/30"
+          : "border-slate-700 hover:border-blue-500/70"
+      }`}
+    >
+      <p className="text-xs font-semibold text-slate-100 leading-snug">
+        {archetype.name}
+      </p>
+      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500 group-hover:text-slate-400">
+        {archetype.description}
+      </p>
+    </button>
+  );
 }
 
 function SimulationOverlay({ label }: { label: string }) {
@@ -665,6 +743,7 @@ function WallLayerEditorRow({
 
 export default function Dashboard() {
   const [isSimulating, setIsSimulating] = useState(false);
+  const [isSevereMicroclimate, setIsSevereMicroclimate] = useState(false);
   const [inputs, setInputs] = useState<DashboardInputs>(DEFAULT_INPUTS);
   const [climateZones, setClimateZones] = useState<ClimateZoneOption[]>([]);
   const [windowTypologies, setWindowTypologies] = useState<WindowTypologyOption[]>(
@@ -678,6 +757,42 @@ export default function Dashboard() {
   const [nextLayerId, setNextLayerId] = useState(DEFAULT_WALL_LAYERS.length + 1);
   const [ifcImportNotice, setIfcImportNotice] = useState<string | null>(null);
   const [ifcImportIsWarning, setIfcImportIsWarning] = useState(false);
+  const [selectedArchetypeId, setSelectedArchetypeId] = useState<string | null>(
+    null,
+  );
+
+  // Envelope area estimate from project geometry (square plan approximation).
+  // grossWall = perimeter × height; add roof + floor, subtract windows.
+  const viabilityMetrics = useMemo(() => {
+    if (materials.length === 0) return null;
+    const tfa = inputs.treatedFloorAreaM2;
+    const volume = inputs.interiorVolumeM3;
+    const windowArea = inputs.windowAreaM2;
+    if (!Number.isFinite(tfa) || tfa <= 0 || !Number.isFinite(volume) || volume <= 0) {
+      return null;
+    }
+    const height = volume / tfa;
+    const perimeter = 4 * Math.sqrt(tfa);
+    const grossWall = perimeter * height;
+    const envelopeAreaM2 = Math.max(
+      grossWall + tfa + tfa - (Number.isFinite(windowArea) ? windowArea : 0),
+      1
+    );
+    return calculateViabilityMetrics(
+      wallLayers.map((l) => ({
+        materialId: l.materialId,
+        thicknessMm: l.thickness_mm,
+        name: l.name,
+      })),
+      envelopeAreaM2,
+      materials.map((m) => ({
+        materialId: m.id,
+        name: m.name,
+        costPerM3: m.costPerM3,
+        carbonPerM3: m.carbonPerM3,
+      }))
+    );
+  }, [wallLayers, materials, inputs.treatedFloorAreaM2, inputs.interiorVolumeM3, inputs.windowAreaM2]);
 
   useEffect(() => {
     let cancelled = false;
@@ -760,8 +875,14 @@ export default function Dashboard() {
   const hasValidationErrors = Object.keys(errors).length > 0;
   const chartData = results?.chartData ?? PROFILE_DATA;
   const monthlyData = results?.monthlyData ?? PLACEHOLDER_MONTHLY_DATA;
-  const dewPointReference =
-    results?.chartData[0]?.dewPoint ?? PROFILE_DATA[0]?.dewPoint ?? 9.3;
+
+  // Season detection: outdoor air is the last node in the profile.
+  const outdoorAirTemp = chartData[chartData.length - 1]?.temp ?? -10;
+  const indoorAirTemp = chartData[0]?.temp ?? inputs.indoorTemperatureC;
+  const isWinter = outdoorAirTemp < indoorAirTemp;
+  const comfortThreshold = isWinter ? 17 : 25;
+  const comfortLabel = isWinter ? "17°C Winter Comfort Min" : "25°C Summer Comfort Max";
+  const comfortStroke = isWinter ? "#e17055" : "#d63031";
 
   function kpiDiagnostics(
     kpis: SimulationKpis,
@@ -813,6 +934,47 @@ export default function Dashboard() {
       setErrors(validateInputs(next, climateZones, windowTypologies));
       return next;
     });
+  }
+
+  function applyArchetype(archetype: BuildingArchetype) {
+    const { inputs: preset } = archetype;
+    const materialNameById = new Map(materials.map((m) => [m.id, m.name]));
+
+    setSelectedArchetypeId(archetype.id);
+
+    let newLayers;
+    if (preset.explicitWallLayers && preset.explicitWallLayers.length > 0) {
+      newLayers = preset.explicitWallLayers.map((layer, index) => ({
+        id: index + 1,
+        materialId: layer.materialId,
+        name: materialNameById.get(layer.materialId) ?? `Material ${layer.materialId}`,
+        thickness_mm: layer.thickness_mm,
+      }));
+    } else {
+      newLayers = wallLayersFromArchetype(preset, materialNameById);
+    }
+    setWallLayers(newLayers);
+    setNextLayerId(newLayers.length + 1);
+
+    const patch: Partial<DashboardInputs> = {
+      treatedFloorAreaM2: preset.tfa,
+      interiorVolumeM3: preset.volume,
+      windowAreaM2: preset.windowArea,
+      windowTypologyId: preset.windowTypeId,
+    };
+    // Prefer ach50/20 (effective infiltration from blower-door) over design ACH.
+    if (preset.ach50 != null) {
+      patch.ach = preset.ach50 / 20;
+    } else if (preset.ach != null) {
+      patch.ach = preset.ach;
+    }
+    if (preset.mvhrEfficiency != null) {
+      patch.mvhrEfficiencyPercent = preset.mvhrEfficiency * 100;
+    }
+    if (preset.shadingFactor != null) {
+      patch.shadingFactorPct = preset.shadingFactor;
+    }
+    updateInputs(patch);
   }
 
   function handleIfcModelParsed(data: IfcExtractedData) {
@@ -884,10 +1046,13 @@ export default function Dashboard() {
         interiorVolumeM3: inputs.interiorVolumeM3,
         orientationDeg: inputs.orientationDeg,
         ventilationAch: inputs.ach,
-        hrvEfficiency: inputs.hrvEfficiencyPercent / 100,
+        hrvEfficiency: inputs.mvhrEfficiencyPercent / 100,
         indoorRhPct: inputs.indoorRhPercent,
         windowTypologyId: inputs.windowTypologyId,
         windowAreaM2: inputs.windowAreaM2,
+        shadingFactorPct: inputs.shadingFactorPct,
+        mvhrEfficiency: inputs.mvhrEfficiencyPercent / 100,
+        isSevereMicroclimate,
         wallLayers: wallLayers.map(({ materialId, thickness_mm, name }) => ({
           materialId,
           thickness_mm,
@@ -907,8 +1072,16 @@ export default function Dashboard() {
     }
   }
 
+  const handleExportPdf = async () => {
+    const { exportDashboardToPDF } = await import('../lib/exportPdf');
+    await exportDashboardToPDF(
+      'dashboard-report-container',
+      `Passivhaus_Report_${selectedArchetypeId ?? 'custom'}.pdf`,
+    );
+  };
+
   return (
-    <div className="flex min-h-screen flex-col">
+    <div id="dashboard-report-container" className="flex min-h-screen flex-col">
       {/* Header */}
       <header className="sticky top-0 z-20 flex shrink-0 items-center justify-between border-b border-slate-700 bg-slate-900/80 px-6 py-3 backdrop-blur-sm">
         <div className="flex items-center gap-3">
@@ -926,6 +1099,21 @@ export default function Dashboard() {
           <span className="rounded-full bg-emerald-900/60 border border-emerald-700 px-3 py-0.5 text-xs text-emerald-400 font-medium">
             Engine Ready
           </span>
+          <Link
+            href="/sandbox"
+            className="inline-flex items-center gap-1.5 rounded-md border border-violet-700/60 bg-violet-950/40 px-3 py-1 text-xs font-medium text-violet-300 transition-colors hover:border-violet-500 hover:text-violet-200 active:bg-violet-900/40"
+          >
+            <FlaskConical size={13} />
+            Physics Sandbox
+          </Link>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-600 bg-slate-800/80 px-3 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-blue-500 hover:text-blue-300 active:bg-slate-700"
+          >
+            <FileDown size={13} />
+            Export PDF Report
+          </button>
         </div>
       </header>
 
@@ -933,7 +1121,7 @@ export default function Dashboard() {
       <main className="mx-auto grid w-full max-w-[1600px] grid-cols-1 gap-4 p-4 lg:grid-cols-[320px_1fr_280px]">
         {/* ── LEFT: Inputs ────────────────────────────────── */}
         <div
-          className={`flex flex-col gap-4${isSimulating ? " opacity-75" : ""}`}
+          className={`sidebar-inputs flex flex-col gap-4${isSimulating ? " opacity-75" : ""}`}
         >
           {error && (
             <p className="text-xs text-red-400 bg-red-950/40 border border-red-800 rounded-md px-3 py-2">
@@ -946,6 +1134,23 @@ export default function Dashboard() {
               Fix highlighted inputs before running simulation.
             </p>
           )}
+
+          <Card title="Building Archetypes">
+            <p className="mb-3 text-[11px] leading-relaxed text-slate-500">
+              One-click presets for geometry, envelope, and ventilation.
+            </p>
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+              {BUILDING_ARCHETYPES.map((archetype) => (
+                <ArchetypeCard
+                  key={archetype.id}
+                  archetype={archetype}
+                  selected={selectedArchetypeId === archetype.id}
+                  disabled={isSimulating}
+                  onSelect={() => applyArchetype(archetype)}
+                />
+              ))}
+            </div>
+          </Card>
 
           <Card title="Location">
             <InputRow label="Climate Zone" error={errors.climateZoneId}>
@@ -967,6 +1172,42 @@ export default function Dashboard() {
                 ))}
               </select>
             </InputRow>
+
+            <div className="pt-1 pb-0.5">
+              <button
+                disabled
+                className="flex w-full items-center gap-2 rounded border border-slate-600 bg-slate-700/40 px-3 py-2 text-sm text-slate-400 opacity-50 cursor-not-allowed"
+              >
+                <CloudUpload className="h-4 w-4 shrink-0" />
+                <span className="flex-1 text-left">Import .EPW Weather File</span>
+                <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                  Beta
+                </span>
+              </button>
+            </div>
+
+            {/* Severe Microclimate Toggle */}
+            <div className="py-1.5">
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={isSevereMicroclimate}
+                  onChange={(e) => setIsSevereMicroclimate(e.target.checked)}
+                  disabled={isSimulating}
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-blue-500 disabled:cursor-not-allowed"
+                />
+                <span className="text-sm leading-snug text-slate-300">
+                  Severe Microclimate Exposure (Wind-Driven Rain)
+                </span>
+              </label>
+              {isSevereMicroclimate && (
+                <p className="mt-1 text-[11px] leading-relaxed text-amber-400">
+                  R_se = 0.00 m²K/W — EN ISO 6946 severe exposure. U-values
+                  and temperature profiles will increase.
+                </p>
+              )}
+            </div>
+
             <InputRow
               label="Simulation Month"
               error={errors.selectedMonthIndex}
@@ -1155,7 +1396,26 @@ export default function Dashboard() {
                 disabled={isSimulating}
               />
             </InputRow>
-            <InputRow label="Air Changes / Hour" unit="ACH" error={errors.ach}>
+            <InputRow label="External Shading Factor" unit="%">
+              <input
+                className={inputClass(isSimulating)}
+                type="number"
+                value={numberInputValue(inputs.shadingFactorPct)}
+                onChange={(e) =>
+                  updateInputs({
+                    shadingFactorPct: Math.max(
+                      0,
+                      Math.min(100, e.target.value === "" ? 0 : Number(e.target.value)),
+                    ),
+                  })
+                }
+                min={0}
+                max={100}
+                step={5}
+                disabled={isSimulating}
+              />
+            </InputRow>
+            <InputRow label="Background Ventilation" unit="ACH" error={errors.ach}>
               <input
                 className={inputClass(isSimulating, !!errors.ach)}
                 type="number"
@@ -1170,20 +1430,17 @@ export default function Dashboard() {
               />
             </InputRow>
             <InputRow
-              label="HRV Efficiency"
+              label="MVHR Efficiency"
               unit="%"
-              error={errors.hrvEfficiencyPercent}
+              error={errors.mvhrEfficiencyPercent}
             >
               <input
-                className={inputClass(
-                  isSimulating,
-                  !!errors.hrvEfficiencyPercent,
-                )}
+                className={inputClass(isSimulating, !!errors.mvhrEfficiencyPercent)}
                 type="number"
-                value={numberInputValue(inputs.hrvEfficiencyPercent)}
+                value={numberInputValue(inputs.mvhrEfficiencyPercent)}
                 onChange={(e) =>
                   updateInputs({
-                    hrvEfficiencyPercent:
+                    mvhrEfficiencyPercent:
                       e.target.value === "" ? NaN : Number(e.target.value),
                   })
                 }
@@ -1217,14 +1474,17 @@ export default function Dashboard() {
             <SimulationOverlay label="Running simulation…" />
           )}
 
-          <IfcViewer
-            materials={materials}
-            onModelParsed={handleIfcModelParsed}
-            disabled={isSimulating}
-            treatedFloorAreaM2={inputs.treatedFloorAreaM2}
-            interiorVolumeM3={inputs.interiorVolumeM3}
-            windowAreaM2={inputs.windowAreaM2}
-          />
+          <div className="viewer-3d-container">
+            <IfcViewer
+              materials={materials}
+              onModelParsed={handleIfcModelParsed}
+              disabled={isSimulating}
+              treatedFloorAreaM2={inputs.treatedFloorAreaM2}
+              interiorVolumeM3={inputs.interiorVolumeM3}
+              windowAreaM2={inputs.windowAreaM2}
+              shadingFactor={inputs.shadingFactorPct}
+            />
+          </div>
 
           {ifcImportNotice && (
             <p
@@ -1246,7 +1506,7 @@ export default function Dashboard() {
             </p>
             <div className="min-h-[360px] min-w-0 w-full touch-pan-y">
             <ResponsiveContainer width="100%" height={360} debounce={50}>
-              <LineChart
+              <ComposedChart
                 data={chartData}
                 margin={{ top: 10, right: 20, left: 0, bottom: 28 }}
               >
@@ -1281,22 +1541,18 @@ export default function Dashboard() {
                 />
                 <Tooltip content={<TemperatureProfileTooltip />} />
                 <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }} />
+                {/* Dynamic seasonal comfort threshold */}
                 <ReferenceLine
-                  y={17}
-                  stroke="#f59e0b"
+                  y={comfortThreshold}
+                  stroke={comfortStroke}
                   strokeDasharray="4 4"
                   label={{
-                    value: "17°C comfort",
-                    fill: "#f59e0b",
+                    value: comfortLabel,
+                    fill: comfortStroke,
                     fontSize: 10,
                   }}
                 />
-                <ReferenceLine
-                  y={dewPointReference}
-                  stroke="#06b6d4"
-                  strokeDasharray="4 4"
-                  label={{ value: "Dew point", fill: "#06b6d4", fontSize: 10 }}
-                />
+                {/* Interface temperature profile */}
                 <Line
                   type="monotone"
                   dataKey="temp"
@@ -1306,7 +1562,19 @@ export default function Dashboard() {
                   dot={{ r: 6, fill: "#3b82f6" }}
                   activeDot={{ r: 10 }}
                 />
-              </LineChart>
+                {/* Glaser dew point curve — varies per interface based on local vapor pressure */}
+                <Line
+                  type="monotone"
+                  dataKey="dewPointTemp"
+                  name="Dew Point Temp"
+                  stroke="#00CED1"
+                  strokeWidth={2}
+                  strokeDasharray="5 5"
+                  dot={{ r: 4, fill: "#00CED1" }}
+                  activeDot={{ r: 8 }}
+                  connectNulls={false}
+                />
+              </ComposedChart>
             </ResponsiveContainer>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-700/60 pt-2">
@@ -1357,13 +1625,42 @@ export default function Dashboard() {
         </div>
 
         {/* ── RIGHT: KPIs & Results ───────────────────────── */}
-        <div className="relative flex min-h-0 flex-col gap-3">
+        <div className="simulation-results-container relative flex min-h-0 flex-col gap-3">
           {isSimulating && (
             <SimulationOverlay label="Updating results…" />
           )}
           <h2 className="text-xs font-semibold uppercase tracking-widest text-slate-500 px-1">
             Simulation Results
           </h2>
+
+          {results && (() => {
+            const level = results.kpis.certificationLevel;
+            const colorMap: Record<typeof level, string> = {
+              "year-round": "border-emerald-600 bg-emerald-950/60 text-emerald-300",
+              "winter": "border-amber-600 bg-amber-950/60 text-amber-300",
+              "summer": "border-amber-600 bg-amber-950/60 text-amber-300",
+              "non-compliant": "border-red-700 bg-red-950/60 text-red-300",
+            };
+            const titleColorMap: Record<typeof level, string> = {
+              "year-round": "text-emerald-200",
+              "winter": "text-amber-200",
+              "summer": "text-amber-200",
+              "non-compliant": "text-red-200",
+            };
+            return (
+              <div
+                id="compliance-banner"
+                className={`rounded-xl border px-4 py-3 ${colorMap[level]}`}
+              >
+                <p className={`text-base font-bold leading-snug ${titleColorMap[level]}`}>
+                  {results.kpis.certificationTitle}
+                </p>
+                <p className="mt-1 text-sm leading-relaxed">
+                  {results.kpis.certificationMessage}
+                </p>
+              </div>
+            );
+          })()}
 
           {isSimulating ? (
             <>
@@ -1593,6 +1890,75 @@ export default function Dashboard() {
                 {results ? `${results.kpis.thermalLagHours.toFixed(2)} h` : "—"}
               </span>
             </div>
+          </Card>
+
+          <Card title="Commercial Feasibility">
+            <p className="mb-3 text-[11px] leading-relaxed text-slate-500">
+              Estimated from wall layers × envelope area. Updates instantly on
+              layer change. Negative carbon = sequestration (biogenic materials).
+            </p>
+            {viabilityMetrics ? (
+              <div className="space-y-3">
+                <div>
+                  <div className="text-2xl font-bold text-slate-100 tabular-nums">
+                    $
+                    {viabilityMetrics.totalCostUsd.toLocaleString("en-US", {
+                      maximumFractionDigits: 0,
+                    })}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    Estimated Material Cost (USD)
+                  </div>
+                </div>
+                <div>
+                  <div
+                    className={`text-2xl font-bold tabular-nums ${
+                      viabilityMetrics.totalEmbodiedCarbonKgCo2e < 0
+                        ? "text-emerald-400"
+                        : "text-slate-100"
+                    }`}
+                  >
+                    {viabilityMetrics.totalEmbodiedCarbonKgCo2e.toLocaleString(
+                      "en-US",
+                      { maximumFractionDigits: 0 }
+                    )}{" "}
+                    kg
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    Embodied Carbon CO₂e
+                    {viabilityMetrics.totalEmbodiedCarbonKgCo2e < 0
+                      ? " — Carbon Sequestration"
+                      : ""}
+                  </div>
+                </div>
+                <div className="border-t border-slate-700/60 pt-2 space-y-1">
+                  {viabilityMetrics.breakdown.map((item, index) => (
+                    <div
+                      key={`${item.materialName}-${index}`}
+                      className="flex items-start justify-between gap-2 text-[11px] text-slate-400"
+                    >
+                      <span className="min-w-0 truncate">{item.materialName}</span>
+                      <span className="shrink-0 tabular-nums text-right">
+                        ${item.costUsd.toFixed(0)}&nbsp;/&nbsp;
+                        <span
+                          className={
+                            item.carbonKgCo2e < 0
+                              ? "text-emerald-400"
+                              : "text-slate-400"
+                          }
+                        >
+                          {item.carbonKgCo2e.toFixed(0)} kg
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Load materials to see estimates.
+              </p>
+            )}
           </Card>
         </div>
       </main>

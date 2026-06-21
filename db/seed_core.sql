@@ -105,4 +105,28 @@ REPLACE INTO window_typologies (
   (7, 'Quadruple Glazed Krypton', 0.45, 0.75, 0.030, 0.45, 0.26),          -- Uw ~= 0.55 W/m²K
   (8, 'Aluminum Frame Thermal Break', 1.10, 1.80, 0.042, 0.58, 0.28);     -- Uw ~= 1.35 W/m²K
 
+-- ---------------------------------------------------------------------------
+-- COST & EMBODIED CARBON — key materials (USD/m³ and kg CO₂e/m³)
+-- Negative carbon values indicate carbon sequestration (biogenic materials).
+-- ---------------------------------------------------------------------------
+UPDATE materials SET cost_per_m3 = 60,   embodied_carbon_kg_co2e_per_m3 = 35   WHERE id = 101; -- Mineral Wool
+UPDATE materials SET cost_per_m3 = 180,  embodied_carbon_kg_co2e_per_m3 = 90   WHERE id = 104; -- PUR/PIR Rigid Foam
+UPDATE materials SET cost_per_m3 = 200,  embodied_carbon_kg_co2e_per_m3 = -50  WHERE id = 106; -- Wood Fiber Board
+UPDATE materials SET cost_per_m3 = 120,  embodied_carbon_kg_co2e_per_m3 = 350  WHERE id = 111; -- Reinforced Concrete
+UPDATE materials SET cost_per_m3 = 90,   embodied_carbon_kg_co2e_per_m3 = 180  WHERE id = 113; -- Solid Brick
+UPDATE materials SET cost_per_m3 = 85,   embodied_carbon_kg_co2e_per_m3 = 160  WHERE id = 114; -- Hollow Brick (Poroton)
+UPDATE materials SET cost_per_m3 = 150,  embodied_carbon_kg_co2e_per_m3 = -200 WHERE id = 121; -- Timber Softwood
+UPDATE materials SET cost_per_m3 = 80,   embodied_carbon_kg_co2e_per_m3 = 120  WHERE id = 131; -- Gypsum Plaster
+UPDATE materials SET cost_per_m3 = 5,    embodied_carbon_kg_co2e_per_m3 = 2    WHERE id = 141; -- PE Vapor Barrier Foil
+UPDATE materials SET cost_per_m3 = 0,    embodied_carbon_kg_co2e_per_m3 = 0    WHERE id = 151; -- Unventilated Air Cavity
+-- Additional common materials
+UPDATE materials SET cost_per_m3 = 75,   embodied_carbon_kg_co2e_per_m3 = 40   WHERE id = 102; -- EPS
+UPDATE materials SET cost_per_m3 = 95,   embodied_carbon_kg_co2e_per_m3 = 55   WHERE id = 103; -- XPS
+UPDATE materials SET cost_per_m3 = 70,   embodied_carbon_kg_co2e_per_m3 = -150 WHERE id = 105; -- Cellulose Fiber
+UPDATE materials SET cost_per_m3 = 100,  embodied_carbon_kg_co2e_per_m3 = 120  WHERE id = 112; -- AAC
+UPDATE materials SET cost_per_m3 = 120,  embodied_carbon_kg_co2e_per_m3 = 50   WHERE id = 122; -- OSB Board
+UPDATE materials SET cost_per_m3 = 140,  embodied_carbon_kg_co2e_per_m3 = 50   WHERE id = 123; -- Plywood
+UPDATE materials SET cost_per_m3 = 90,   embodied_carbon_kg_co2e_per_m3 = 100  WHERE id = 124; -- Gypsum Board
+UPDATE materials SET cost_per_m3 = 70,   embodied_carbon_kg_co2e_per_m3 = 110  WHERE id = 132; -- Cement/Lime Plaster
+
 COMMIT;

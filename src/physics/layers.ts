@@ -117,15 +117,19 @@ export function isInsulationExteriorToStructuralMass(rows: LayerThermalRow[]): b
     return false;
   }
 
-  const mainInsulation = findMainInsulationLayer(rows);
-  const structuralMassLayers = rows.filter(
+  // Exclude ultra-thin membranes (< 10 mm) so they don't distort insulation/mass placement logic.
+  const primaryLayers = rows.filter((row) => row.thickness_m >= 0.010);
+  const workingRows = primaryLayers.length > 0 ? primaryLayers : rows;
+
+  const mainInsulation = findMainInsulationLayer(workingRows);
+  const structuralMassLayers = workingRows.filter(
     (r) =>
       r.density_kg_m3 >= STRUCTURAL_MASS_DENSITY_THRESHOLD_KG_M3 &&
       r.order_index !== mainInsulation.orderIndex
   );
 
   if (structuralMassLayers.length === 0) {
-    const maxOrder = rows[rows.length - 1]!.order_index;
+    const maxOrder = workingRows[workingRows.length - 1]!.order_index;
     return mainInsulation.orderIndex >= Math.floor(maxOrder / 2);
   }
 
@@ -180,10 +184,14 @@ interface PartWindowRow {
  *
  * When the part has a linked window_typology_id, returns the composite
  * whole-window Uw via the ISO 10077 inline formula instead of the layer path.
+ *
+ * @param rSe External surface resistance override (m²K/W). Defaults to
+ *   R_SE_WALL_VERTICAL (0.04). Pass 0 for severe microclimate / wind-driven rain.
  */
 export async function calculatePartPerformance(
   partId: number,
-  db: DatabaseClient
+  db: DatabaseClient,
+  rSe: number = R_SE_WALL_VERTICAL
 ): Promise<PartPerformance> {
   if (!Number.isInteger(partId) || partId <= 0) {
     throw new Error("partId must be a positive integer.");
@@ -232,7 +240,7 @@ export async function calculatePartPerformance(
 
   const rows = await fetchOrderedLayerRows(partId, db);
   const rLayers = sumLayerResistances(rows, partId);
-  const rt = R_SI_WALL_VERTICAL + rLayers + R_SE_WALL_VERTICAL;
+  const rt = R_SI_WALL_VERTICAL + rLayers + rSe;
 
   if (!Number.isFinite(rt) || rt <= 0) {
     throw new Error("Total thermal resistance R_T must be positive.");
@@ -242,19 +250,23 @@ export async function calculatePartPerformance(
     rt,
     uValue: 1 / rt,
     r_si: R_SI_WALL_VERTICAL,
-    r_se: R_SE_WALL_VERTICAL,
+    r_se: rSe,
     rLayers,
   };
 }
 
 /**
  * [T_in, T_inner_surface, T_interface_1, ..., T_outer_surface, T_out]
+ *
+ * @param rSe External surface resistance override (m²K/W). Defaults to
+ *   R_SE_WALL_VERTICAL (0.04). Pass 0 for severe microclimate / wind-driven rain.
  */
 export async function calculateTemperatureProfile(
   partId: number,
   db: DatabaseClient,
   tin: number,
-  tout: number
+  tout: number,
+  rSe: number = R_SE_WALL_VERTICAL
 ): Promise<TemperatureProfileResult> {
   if (!Number.isFinite(tin) || !Number.isFinite(tout)) {
     throw new Error("Tin and Tout must be finite numbers (°C).");
@@ -262,8 +274,8 @@ export async function calculateTemperatureProfile(
 
   const rows = await fetchOrderedLayerRows(partId, db);
   const rLayers = sumLayerResistances(rows, partId);
-  const rt = R_SI_WALL_VERTICAL + rLayers + R_SE_WALL_VERTICAL;
-  const resistances = resistanceSeriesFromLayers(rows);
+  const rt = R_SI_WALL_VERTICAL + rLayers + rSe;
+  const resistances = resistanceSeriesFromLayers(rows, rSe);
   const temperatures = interfaceTemperaturesFromSeries(resistances, rt, tin, tout);
 
   return { temperatures, rt };

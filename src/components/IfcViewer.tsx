@@ -12,6 +12,7 @@ type IfcViewerProps = {
   treatedFloorAreaM2: number;
   interiorVolumeM3: number;
   windowAreaM2: number;
+  shadingFactor?: number;
 };
 
 type ThreeBundle = {
@@ -43,6 +44,7 @@ export default function IfcViewer({
   treatedFloorAreaM2,
   interiorVolumeM3,
   windowAreaM2,
+  shadingFactor = 0,
 }: IfcViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -58,6 +60,7 @@ export default function IfcViewer({
   const modelIdRef = useRef<number | null>(null);
   const isHoveringRef = useRef(false);
   const ifcLoadedRef = useRef(false);
+  const louversGroupRef = useRef<import("three").Group | null>(null);
   const restCameraPosRef = useRef<import("three").Vector3 | null>(null);
   const hoverCameraPosRef = useRef<import("three").Vector3 | null>(null);
   const cameraBlendRef = useRef(0);
@@ -78,7 +81,96 @@ export default function IfcViewer({
     disposeObject3D(group, THREE);
     scene.remove(group);
     proceduralModelRef.current = null;
+    louversGroupRef.current = null;
   }, []);
+
+  const clearLouvers = useCallback(() => {
+    const THREE = threeRef.current?.THREE;
+    const louversGroup = louversGroupRef.current;
+    if (!THREE || !louversGroup) return;
+    louversGroup.parent?.remove(louversGroup);
+    disposeObject3D(louversGroup, THREE);
+    louversGroupRef.current = null;
+
+    // restore normal window emissive intensity
+    const group = proceduralModelRef.current;
+    if (group) {
+      group.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          const mat = child.material;
+          if (!Array.isArray(mat) && mat instanceof THREE.MeshStandardMaterial && mat.color.getHex() === 0x22d3ee) {
+            mat.emissiveIntensity = 0.85;
+          }
+        }
+      });
+    }
+  }, []);
+
+  const buildLouvers = useCallback(() => {
+    const THREE = threeRef.current?.THREE;
+    const group = proceduralModelRef.current;
+    if (!THREE || !group) return;
+
+    // dispose any existing louvers first
+    if (louversGroupRef.current) {
+      louversGroupRef.current.parent?.remove(louversGroupRef.current);
+      disposeObject3D(louversGroupRef.current, THREE);
+      louversGroupRef.current = null;
+    }
+
+    const h = interiorVolumeM3 / treatedFloorAreaM2 || 2.8;
+    const side = Math.sqrt(treatedFloorAreaM2) || 10;
+    const windowAreaPerFacade = windowAreaM2 / 4;
+    const windowSpan = Math.sqrt(Math.max(windowAreaPerFacade, 0.25));
+    const half = side / 2 + 0.02;
+
+    const louverMat = new THREE.MeshStandardMaterial({
+      color: 0x374151,
+      metalness: 0.35,
+      roughness: 0.65,
+    });
+
+    const louversGroup = new THREE.Group();
+    const slatCount = 5;
+    const slatH = 0.04;
+    const slatD = 0.14;
+
+    // Each facade: outward normal (nx, nz) and center position (px, pz)
+    const facades = [
+      { nx: 0, nz: 1, px: 0, pz: half, ry: 0 },
+      { nx: 0, nz: -1, px: 0, pz: -half, ry: Math.PI },
+      { nx: 1, nz: 0, px: half, pz: 0, ry: Math.PI / 2 },
+      { nx: -1, nz: 0, px: -half, pz: 0, ry: -Math.PI / 2 },
+    ];
+
+    for (const facade of facades) {
+      for (let i = 0; i < slatCount; i++) {
+        const t = slatCount > 1 ? (i / (slatCount - 1)) - 0.5 : 0;
+        const slatGeo = new THREE.BoxGeometry(windowSpan * 1.06, slatH, slatD);
+        const slat = new THREE.Mesh(slatGeo, louverMat);
+        slat.rotation.y = facade.ry;
+        slat.position.set(
+          facade.px + facade.nx * (slatD / 2),
+          t * windowSpan,
+          facade.pz + facade.nz * (slatD / 2),
+        );
+        louversGroup.add(slat);
+      }
+    }
+
+    group.add(louversGroup);
+    louversGroupRef.current = louversGroup;
+
+    // dim window emissive to signal shading
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        const mat = child.material;
+        if (!Array.isArray(mat) && mat instanceof THREE.MeshStandardMaterial && mat.color.getHex() === 0x22d3ee) {
+          mat.emissiveIntensity = 0.25;
+        }
+      }
+    });
+  }, [interiorVolumeM3, treatedFloorAreaM2, windowAreaM2]);
 
   const buildProceduralShoebox = useCallback(() => {
     const scene = sceneRef.current;
@@ -194,6 +286,15 @@ export default function IfcViewer({
   ]);
 
   useEffect(() => {
+    if (!ready || ifcLoadedRef.current || !proceduralModelRef.current) return;
+    if (shadingFactor > 50) {
+      buildLouvers();
+    } else {
+      clearLouvers();
+    }
+  }, [ready, shadingFactor, treatedFloorAreaM2, interiorVolumeM3, windowAreaM2, buildLouvers, clearLouvers]);
+
+  useEffect(() => {
     let cancelled = false;
 
     async function initViewer() {
@@ -226,6 +327,7 @@ export default function IfcViewer({
         canvas: canvasRef.current,
         antialias: true,
         alpha: false,
+        preserveDrawingBuffer: true,
       });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       renderer.setSize(width, height, false);
@@ -330,6 +432,10 @@ export default function IfcViewer({
           disposeObject3D(modelRef.current, THREE);
           scene.remove(modelRef.current);
           modelRef.current = null;
+        }
+        if (louversGroupRef.current) {
+          disposeObject3D(louversGroupRef.current, THREE);
+          louversGroupRef.current = null;
         }
         if (proceduralModelRef.current) {
           disposeObject3D(proceduralModelRef.current, THREE);

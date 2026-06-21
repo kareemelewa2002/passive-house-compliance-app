@@ -30,3 +30,20 @@ body {
 * {
   box-sizing: border-box;
 }
+
+@media print {
+  nav, button, .sidebar-inputs, .viewer-3d-container {
+    display: none !important;
+  }
+  body {
+    background-color: white !important;
+    color: black !important;
+  }
+  .simulation-results-container, #compliance-banner {
+    width: 100% !important;
+    page-break-inside: avoid;
+  }
+  .recharts-wrapper {
+    filter: invert(1) hue-rotate(180deg);
+  }
+}

@@ -493,6 +493,12 @@ describe("Block 7: Task 14.2 unit corrections", () => {
     expect(lag.tauHours).toBeGreaterThan(5);
     expect(lag.tauHours).toBeLessThan(30);
   });
+
+  it("thermal lag magnitude is season-symmetric (|Tin − Tout| drives Q and q)", async () => {
+    const winterLag = await calculateThermalLag(partId, db, 20, -10);
+    const summerLag = await calculateThermalLag(partId, db, 25, 32);
+    expect(summerLag.tauHours).toBeCloseTo(winterLag.tauHours, 4);
+  });
 });
 
 // ============================================================

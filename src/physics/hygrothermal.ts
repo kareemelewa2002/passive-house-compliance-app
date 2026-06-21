@@ -1,51 +1,22 @@
+import { DEFAULT_INDOOR_RH_PCT } from "./constants";
 import {
-  DEFAULT_INDOOR_RH_PCT,
-  MAGNUS_A,
-  MAGNUS_B,
-  MAGNUS_BASE_PA,
-} from "./constants";
+  dewPointC,
+  saturationVaporPressurePa,
+  saturationVaporPressureProfile,
+} from "./magnus";
 import { DewPointCheckResult, RiskZone, TemperatureProfileResult } from "./types";
 
-/**
- * Saturation vapor pressure at a given temperature using the Magnus–Tetens
- * formula (Alduchov & Eskridge 1996):
- *
- *   P_sat(T) = 610.94 · exp( 17.625·T / (T + 243.04) )   [Pa]
- *
- * Valid range: −40 °C to +60 °C.
- */
+/** @see saturationVaporPressurePa — thesis Magnus formula (Alduchov & Eskridge 1996). */
 export function calculateSaturationVaporPressure(tempC: number): number {
-  if (!Number.isFinite(tempC)) {
-    throw new Error("Temperature must be a finite number (°C).");
-  }
-  return MAGNUS_BASE_PA * Math.exp((MAGNUS_A * tempC) / (tempC + MAGNUS_B));
+  return saturationVaporPressurePa(tempC, "thesis");
 }
 
-/**
- * Dew point temperature (°C) derived from the Magnus formula by inverting
- * P_sat to find the temperature at which saturation pressure equals the
- * actual partial vapor pressure of the air:
- *
- *   T_dp = b · ln(P_actual / 610.94) / (a − ln(P_actual / 610.94))
- *
- * where P_actual = (RH/100) · P_sat(T_air).
- */
+/** @see dewPointC — Magnus inversion from air temperature and RH. */
 export function calculateDewPoint(tempC: number, rhPct: number): number {
-  if (!Number.isFinite(tempC)) {
-    throw new Error("Air temperature must be a finite number (°C).");
-  }
-  if (!Number.isFinite(rhPct) || rhPct <= 0 || rhPct > 100) {
-    throw new Error("Relative humidity must be between 0 (exclusive) and 100 (%).");
-  }
-
-  const pSat = calculateSaturationVaporPressure(tempC);
-  const pActual = (rhPct / 100) * pSat;
-
-  const ratio = Math.log(pActual / MAGNUS_BASE_PA);
-  const dewPoint = (MAGNUS_B * ratio) / (MAGNUS_A - ratio);
-
-  return dewPoint;
+  return dewPointC(tempC, rhPct, "thesis");
 }
+
+export { saturationVaporPressureProfile };
 
 /**
  * Compares every interface temperature in a profile against the indoor

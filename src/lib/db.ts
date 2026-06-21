@@ -54,6 +54,62 @@ function assertMaterialIdExists(
   }
 }
 
+/** [cost_per_m3, embodied_carbon_kg_co2e_per_m3, material_id] */
+const COST_CARBON_DEFAULTS: ReadonlyArray<readonly [number, number, number]> = [
+  [60,  35,   101], // Mineral Wool
+  [75,  40,   102], // EPS
+  [95,  55,   103], // XPS
+  [180, 90,   104], // PUR/PIR Rigid Foam
+  [70,  -150, 105], // Cellulose Fiber Insulation
+  [200, -50,  106], // Wood Fiber Board
+  [120, 350,  111], // Reinforced Concrete
+  [100, 120,  112], // AAC
+  [90,  180,  113], // Solid Brick
+  [85,  160,  114], // Hollow Brick (Poroton)
+  [150, -200, 121], // Timber Softwood
+  [120, 50,   122], // OSB Board
+  [140, 50,   123], // Plywood
+  [90,  100,  124], // Gypsum Board
+  [80,  120,  131], // Gypsum Plaster
+  [70,  110,  132], // Cement/Lime Plaster
+  [5,   2,    141], // PE Vapor Barrier Foil
+  [0,   0,    151], // Unventilated Air Cavity
+];
+
+function applyCostCarbonDefaults(raw: Database.Database): void {
+  const stmt = raw.prepare(
+    `UPDATE materials
+     SET cost_per_m3 = ?, embodied_carbon_kg_co2e_per_m3 = ?
+     WHERE id = ? AND cost_per_m3 IS NULL AND embodied_carbon_kg_co2e_per_m3 IS NULL`
+  );
+  for (const [cost, carbon, id] of COST_CARBON_DEFAULTS) {
+    stmt.run(cost, carbon, id);
+  }
+}
+
+function ensureViabilityColumns(raw: Database.Database): void {
+  const columns = raw.prepare("PRAGMA table_info(materials)").all() as Array<{ name: string }>;
+  const columnNames = new Set(columns.map((c) => c.name));
+
+  let columnsAdded = false;
+  if (!columnNames.has("cost_per_m3")) {
+    raw.exec("ALTER TABLE materials ADD COLUMN cost_per_m3 REAL DEFAULT NULL");
+    columnsAdded = true;
+  }
+  if (!columnNames.has("embodied_carbon_kg_co2e_per_m3")) {
+    raw.exec(
+      "ALTER TABLE materials ADD COLUMN embodied_carbon_kg_co2e_per_m3 REAL DEFAULT NULL"
+    );
+    columnsAdded = true;
+  }
+
+  // Populate defaults when columns are first added to an existing DB.
+  // For new DBs the seed SQL file's UPDATE block handles this already.
+  if (columnsAdded) {
+    applyCostCarbonDefaults(raw);
+  }
+}
+
 function ensureWindowTypologies(raw: Database.Database): void {
   raw.exec(`
     REPLACE INTO window_typologies (
@@ -154,6 +210,7 @@ function initDb(): void {
     execSqlFile(raw, SEED_CLIMATE_PATH);
   }
 
+  ensureViabilityColumns(raw);
   ensureWindowTypologies(raw);
   ensureSimulationProject(raw);
 
@@ -324,11 +381,23 @@ export async function fetchWindowTypologies(): Promise<Array<{ id: number; name:
 }
 
 export async function fetchMaterials(): Promise<
-  Array<{ id: number; name: string; color_hex: string | null }>
+  Array<{
+    id: number;
+    name: string;
+    color_hex: string | null;
+    cost_per_m3: number | null;
+    embodied_carbon_kg_co2e_per_m3: number | null;
+  }>
 > {
   const db = getDb();
-  return db.all<{ id: number; name: string; color_hex: string | null }>(
-    "SELECT id, name, color_hex FROM materials ORDER BY name ASC"
+  return db.all<{
+    id: number;
+    name: string;
+    color_hex: string | null;
+    cost_per_m3: number | null;
+    embodied_carbon_kg_co2e_per_m3: number | null;
+  }>(
+    "SELECT id, name, color_hex, cost_per_m3, embodied_carbon_kg_co2e_per_m3 FROM materials ORDER BY name ASC"
   );
 }
 

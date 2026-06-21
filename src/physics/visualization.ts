@@ -4,6 +4,7 @@ import {
   calculateTemperatureProfile,
   fetchOrderedLayerRows,
 } from "./layers";
+import { dewPointFromPartialPressurePa } from "./magnus";
 import {
   DatabaseClient,
   LayerThermalRow,
@@ -14,7 +15,8 @@ import {
 function chartNodeMeta(
   index: number,
   rows: LayerThermalRow[],
-  layerResistances: number[]
+  layerResistances: number[],
+  rSe: number = R_SE_WALL_VERTICAL
 ): Pick<TemperatureProfileChartNode, "label" | "interfaceName" | "layerResistanceM2K"> {
   const layerCount = rows.length;
   const asLayerInterfaceName = (name: string): string =>
@@ -42,7 +44,7 @@ function chartNodeMeta(
   return {
     label: "Outdoor air",
     interfaceName: "Outdoor Air",
-    layerResistanceM2K: R_SE_WALL_VERTICAL,
+    layerResistanceM2K: rSe,
   };
 }
 
@@ -71,33 +73,47 @@ interface LayerWithMaterialRow {
 /**
  * Builds chart data for a steady-state temperature profile across the wall
  * assembly. X-axis is cumulative physical depth (mm) from the indoor side.
+ *
+ * @param rSe External surface resistance override (m²K/W). Defaults to
+ *   R_SE_WALL_VERTICAL (0.04). Pass 0 for severe microclimate / wind-driven rain.
  */
 export async function getTemperatureProfileChartData(
   partId: number,
   db: DatabaseClient,
   tin: number,
   tout: number,
-  rhIn?: number
+  rhIn?: number,
+  rSe: number = R_SE_WALL_VERTICAL
 ): Promise<TemperatureProfileChartNode[]> {
   const rows = await fetchOrderedLayerRows(partId, db);
   const layerResistances = rows.map((row) => row.thickness_m / row.lambda_w_mk);
 
-  const profile = await calculateTemperatureProfile(partId, db, tin, tout);
+  const profile = await calculateTemperatureProfile(partId, db, tin, tout, rSe);
   const { temperatures } = profile;
 
   const hygieneResult = evaluateWinterHygiene(profile, rows, tin, tout, rhIn);
   const { dewPointC, glaser } = hygieneResult;
 
-  const resistanceSeries = [R_SI_WALL_VERTICAL, ...layerResistances, R_SE_WALL_VERTICAL];
+  const resistanceSeries = [R_SI_WALL_VERTICAL, ...layerResistances, rSe];
 
   const nodes: TemperatureProfileChartNode[] = [];
   let cumR = 0;
   let cumThicknessMm = 0;
 
   for (let i = 0; i < temperatures.length; i++) {
-    const { label, interfaceName, layerResistanceM2K } = chartNodeMeta(i, rows, layerResistances);
+    const { label, interfaceName, layerResistanceM2K } = chartNodeMeta(i, rows, layerResistances, rSe);
     const glaserNode = glaser.nodes[i];
     const layerThicknessMm = chartNodeThicknessMm(i, rows);
+
+    const localVaporPressurePa = glaserNode?.vaporPressurePa;
+    let dewPointTemp: number | undefined;
+    if (localVaporPressurePa != null && localVaporPressurePa > 0) {
+      try {
+        dewPointTemp = dewPointFromPartialPressurePa(localVaporPressurePa, "glaser");
+      } catch {
+        dewPointTemp = undefined;
+      }
+    }
 
     nodes.push({
       cumulativeThicknessMm: glaserNode?.cumulativeThicknessMm ?? cumThicknessMm,
@@ -110,8 +126,9 @@ export async function getTemperatureProfileChartData(
       interfaceName,
       layerResistanceM2K,
       thicknessMm: layerThicknessMm,
-      vaporPressurePa: glaserNode?.vaporPressurePa,
+      vaporPressurePa: localVaporPressurePa,
       saturationPressurePa: glaserNode?.saturationPressurePa,
+      dewPointTemp,
     });
 
     if (layerThicknessMm != null) {

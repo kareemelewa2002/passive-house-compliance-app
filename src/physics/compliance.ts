@@ -4,6 +4,7 @@ import {
   INNER_SURFACE_COMFORT_MIN_C,
   PASSIVE_RT_MAX,
   PASSIVE_RT_MIN,
+  R_SE_WALL_VERTICAL,
   SUMMER_LAG_MIN_HOURS,
   SUMMER_MASS_MIN_J_PER_M2K,
 } from "./constants";
@@ -28,7 +29,8 @@ export async function getWinterHealth(
   db: DatabaseClient,
   tin: number,
   tout: number,
-  rhIn: number = DEFAULT_INDOOR_RH_PCT
+  rhIn: number = DEFAULT_INDOOR_RH_PCT,
+  rSe: number = R_SE_WALL_VERTICAL
 ): Promise<WinterHealthResult> {
   if (!Number.isInteger(partId) || partId <= 0) {
     throw new Error("partId must be a positive integer.");
@@ -40,8 +42,8 @@ export async function getWinterHealth(
     throw new Error("rhIn must be between 0 (exclusive) and 100 (%).");
   }
 
-  const perf = await calculatePartPerformance(partId, db);
-  const profile = await calculateTemperatureProfile(partId, db, tin, tout);
+  const perf = await calculatePartPerformance(partId, db, rSe);
+  const profile = await calculateTemperatureProfile(partId, db, tin, tout, rSe);
   const rows = await fetchOrderedLayerRows(partId, db);
 
   const rtWithinBand = perf.rt >= PASSIVE_RT_MIN && perf.rt <= PASSIVE_RT_MAX;

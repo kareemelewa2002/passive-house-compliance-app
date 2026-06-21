@@ -31,15 +31,326 @@ export type IfcManagerLike = {
   getItemProperties(modelID: number, id: number, recursive?: boolean): Promise<unknown>;
   getPropertySets(modelID: number, id: number, recursive?: boolean): Promise<unknown[]>;
   getMaterialsProperties(modelID: number, id: number, recursive?: boolean): Promise<unknown[]>;
-  ifcAPI?: {
-    GetFlatTransformation(modelID: number, expressID: number): number[];
-  };
+  /** Runtime may expose GetFlatTransformation on web-ifc API instances. */
+  ifcAPI?: unknown;
 };
 
 type RawIfcLayer = {
   ifcMaterialName: string;
   thickness_mm: number;
 };
+
+export type IfcDirectionSense = "POSITIVE" | "NEGATIVE";
+
+export type LayerOrientationContext = {
+  /** Unit vector along the IFC layer-stack positive direction in model space. */
+  layerStackUnit: { x: number; y: number; z: number } | null;
+  /** Unit vector from the wall toward the interior reference (room centroid). */
+  toInteriorUnit: { x: number; y: number; z: number } | null;
+  directionSense: IfcDirectionSense | null;
+};
+
+function readDirectionSense(value: unknown): IfcDirectionSense | null {
+  const raw =
+    readString(value) ??
+    (value && typeof value === "object"
+      ? readString((value as Record<string, unknown>).value)
+      : null);
+  if (!raw) {
+    return null;
+  }
+  const normalized = raw.toUpperCase();
+  if (normalized.includes("NEGATIVE")) {
+    return "NEGATIVE";
+  }
+  if (normalized.includes("POSITIVE")) {
+    return "POSITIVE";
+  }
+  return null;
+}
+
+/**
+ * Order IFC material layers indoor → outdoor for the physics core (ASC simulation index).
+ * Reverses the raw IFC list when geometry indicates exterior-first stacking.
+ */
+export function orderWallLayersIndoorToOutdoor<T extends RawIfcLayer>(
+  layers: T[],
+  context: LayerOrientationContext,
+): T[] {
+  if (layers.length <= 1) {
+    return [...layers];
+  }
+
+  const interiorFirst = inferInteriorFirstLayerOrder(context);
+  if (interiorFirst === null) {
+    return [...layers];
+  }
+
+  return interiorFirst ? [...layers] : [...layers].reverse();
+}
+
+function inferInteriorFirstLayerOrder(context: LayerOrientationContext): boolean | null {
+  const { layerStackUnit, toInteriorUnit, directionSense } = context;
+  if (!layerStackUnit || !toInteriorUnit) {
+    return null;
+  }
+
+  const stackDotInterior =
+    layerStackUnit.x * toInteriorUnit.x +
+    layerStackUnit.y * toInteriorUnit.y +
+    layerStackUnit.z * toInteriorUnit.z;
+
+  let positiveSenseInteriorFirst = stackDotInterior > 0;
+  if (directionSense === "NEGATIVE") {
+    positiveSenseInteriorFirst = !positiveSenseInteriorFirst;
+  }
+
+  return positiveSenseInteriorFirst;
+}
+
+function normalizeVector3(x: number, y: number, z: number): { x: number; y: number; z: number } | null {
+  const len = Math.hypot(x, y, z);
+  if (len <= 1e-9) {
+    return null;
+  }
+  return { x: x / len, y: y / len, z: z / len };
+}
+
+function readFlatTransformMatrix(
+  manager: IfcManagerLike,
+  modelID: number,
+  expressId: number,
+): number[] | null {
+  const ifcAPI = manager.ifcAPI as
+    | { GetFlatTransformation?(modelID: number, expressID: number): number[] }
+    | undefined;
+  if (!ifcAPI?.GetFlatTransformation) {
+    return null;
+  }
+
+  try {
+    const matrix = ifcAPI.GetFlatTransformation(modelID, expressId);
+    return Array.isArray(matrix) && matrix.length >= 12 ? matrix : null;
+  } catch {
+    return null;
+  }
+}
+
+function translationFromMatrix(matrix: number[]): { x: number; y: number; z: number } {
+  return {
+    x: readNumeric(matrix[3]) ?? 0,
+    y: readNumeric(matrix[7]) ?? 0,
+    z: readNumeric(matrix[11]) ?? 0,
+  };
+}
+
+/** Local +Z axis from a flat IFC transformation matrix (layer-stack positive direction). */
+function layerStackUnitFromMatrix(matrix: number[]): { x: number; y: number; z: number } | null {
+  const x = readNumeric(matrix[8]) ?? 0;
+  const y = readNumeric(matrix[9]) ?? 0;
+  const z = readNumeric(matrix[10]) ?? 0;
+  return normalizeVector3(x, y, z);
+}
+
+function toInteriorUnitFromWall(
+  wallCenter: { x: number; y: number; z: number },
+  interiorRef: { x: number; y: number; z: number },
+): { x: number; y: number; z: number } | null {
+  return normalizeVector3(
+    interiorRef.x - wallCenter.x,
+    interiorRef.y - wallCenter.y,
+    interiorRef.z - wallCenter.z,
+  );
+}
+
+async function resolveInteriorReferencePoint(
+  manager: IfcManagerLike,
+  modelID: number,
+): Promise<{ x: number; y: number; z: number } | null> {
+  const spaceIds = await collectExpressIds(manager, modelID, IFCSPACE);
+  if (spaceIds.length === 0) {
+    return null;
+  }
+
+  let sumX = 0;
+  let sumY = 0;
+  let sumZ = 0;
+  let count = 0;
+
+  for (const spaceId of spaceIds) {
+    const matrix = readFlatTransformMatrix(manager, modelID, spaceId);
+    if (!matrix) {
+      continue;
+    }
+    const origin = translationFromMatrix(matrix);
+    sumX += origin.x;
+    sumY += origin.y;
+    sumZ += origin.z;
+    count += 1;
+  }
+
+  if (count === 0) {
+    return null;
+  }
+
+  return {
+    x: sumX / count,
+    y: sumY / count,
+    z: sumZ / count,
+  };
+}
+
+function parseMaterialLayerSetNode(node: unknown): RawIfcLayer[] | null {
+  if (!node || typeof node !== "object") {
+    return null;
+  }
+
+  const record = node as Record<string, unknown>;
+  const typeName =
+    typeof record.type === "string"
+      ? record.type
+      : typeof record.Type === "string"
+        ? record.Type
+        : null;
+
+  const materialLayers = record.MaterialLayers;
+  if (
+    typeName !== "IfcMaterialLayerSet" &&
+    !Array.isArray(materialLayers)
+  ) {
+    return null;
+  }
+
+  if (!Array.isArray(materialLayers) || materialLayers.length === 0) {
+    return null;
+  }
+
+  const layers: RawIfcLayer[] = [];
+  for (const layerNode of materialLayers) {
+    if (!layerNode || typeof layerNode !== "object") {
+      continue;
+    }
+    const layer = layerNode as Record<string, unknown>;
+    const thicknessM = readNumeric(layer.LayerThickness);
+    const materialName = extractMaterialName(layer.Material);
+    if (thicknessM != null && thicknessM > 0 && materialName) {
+      layers.push({
+        ifcMaterialName: materialName,
+        thickness_mm: Math.round(thicknessM * 1000),
+      });
+    }
+  }
+
+  return layers.length > 0 ? layers : null;
+}
+
+function parseMaterialLayerSetUsage(
+  node: unknown,
+): { layers: RawIfcLayer[]; directionSense: IfcDirectionSense | null } | null {
+  if (!node || typeof node !== "object") {
+    return null;
+  }
+
+  const record = node as Record<string, unknown>;
+  const typeName =
+    typeof record.type === "string"
+      ? record.type
+      : typeof record.Type === "string"
+        ? record.Type
+        : null;
+
+  if (typeName !== "IfcMaterialLayerSetUsage" && record.ForLayerSet == null) {
+    return null;
+  }
+
+  const forLayerSet = record.ForLayerSet ?? record.forLayerSet;
+  const layers = parseMaterialLayerSetNode(forLayerSet);
+  if (!layers) {
+    return null;
+  }
+
+  return {
+    layers,
+    directionSense: readDirectionSense(record.DirectionSense ?? record.directionSense),
+  };
+}
+
+function parseMaterialLayersFromTree(root: unknown): {
+  layers: RawIfcLayer[];
+  directionSense: IfcDirectionSense | null;
+} {
+  if (!root || typeof root !== "object") {
+    return { layers: [], directionSense: null };
+  }
+
+  const visitForUsage = (node: unknown): ReturnType<typeof parseMaterialLayerSetUsage> => {
+    if (!node || typeof node !== "object") {
+      return null;
+    }
+
+    const directUsage = parseMaterialLayerSetUsage(node);
+    if (directUsage) {
+      return directUsage;
+    }
+
+    const record = node as Record<string, unknown>;
+    for (const value of Object.values(record)) {
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          const nested = visitForUsage(child);
+          if (nested) {
+            return nested;
+          }
+        }
+      } else if (value && typeof value === "object") {
+        const nested = visitForUsage(value);
+        if (nested) {
+          return nested;
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const usage = visitForUsage(root);
+  if (usage) {
+    return usage;
+  }
+
+  const visitForLayerSet = (node: unknown): RawIfcLayer[] | null => {
+    if (!node || typeof node !== "object") {
+      return null;
+    }
+
+    const directSet = parseMaterialLayerSetNode(node);
+    if (directSet) {
+      return directSet;
+    }
+
+    const record = node as Record<string, unknown>;
+    for (const value of Object.values(record)) {
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          const nested = visitForLayerSet(child);
+          if (nested) {
+            return nested;
+          }
+        }
+      } else if (value && typeof value === "object") {
+        const nested = visitForLayerSet(value);
+        if (nested) {
+          return nested;
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const layerSet = visitForLayerSet(root);
+  return { layers: layerSet ?? [], directionSense: null };
+}
 
 function readNumeric(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -245,7 +556,9 @@ function resolveWindowNormal(
   modelID: number,
   windowId: number,
 ): { x: number; y: number } | null {
-  const ifcAPI = manager.ifcAPI;
+  const ifcAPI = manager.ifcAPI as
+    | { GetFlatTransformation?(modelID: number, expressID: number): number[] }
+    | undefined;
   if (!ifcAPI?.GetFlatTransformation) {
     return null;
   }
@@ -351,55 +664,6 @@ function extractMaterialName(materialNode: unknown): string | null {
   return readString(record.Name) ?? readString(record.name);
 }
 
-function parseMaterialLayersFromTree(root: unknown): RawIfcLayer[] {
-  const layers: RawIfcLayer[] = [];
-  const seen = new Set<string>();
-
-  const visit = (node: unknown) => {
-    if (!node || typeof node !== "object") {
-      return;
-    }
-
-    const record = node as Record<string, unknown>;
-    const typeName =
-      typeof record.type === "string"
-        ? record.type
-        : typeof record.Type === "string"
-          ? record.Type
-          : null;
-
-    if (typeName === "IfcMaterialLayer" || record.LayerThickness != null) {
-      const thicknessM = readNumeric(record.LayerThickness);
-      const materialName = extractMaterialName(record.Material);
-      if (thicknessM != null && thicknessM > 0 && materialName) {
-        const thickness_mm = Math.round(thicknessM * 1000);
-        const key = `${materialName}:${thickness_mm}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          layers.push({ ifcMaterialName: materialName, thickness_mm });
-        }
-      }
-    }
-
-    if (Array.isArray(record.MaterialLayers)) {
-      for (const layer of record.MaterialLayers) {
-        visit(layer);
-      }
-    }
-
-    for (const value of Object.values(record)) {
-      if (Array.isArray(value)) {
-        for (const child of value) visit(child);
-      } else if (value && typeof value === "object") {
-        visit(value);
-      }
-    }
-  };
-
-  visit(root);
-  return layers;
-}
-
 async function extractWallLayers(
   manager: IfcManagerLike,
   modelID: number,
@@ -410,16 +674,31 @@ async function extractWallLayers(
     ...(await collectExpressIds(manager, modelID, IFCWALL)),
   ];
   const uniqueWallIds = [...new Set(wallIds)];
+  const interiorRef = await resolveInteriorReferencePoint(manager, modelID);
 
   for (const wallId of uniqueWallIds) {
     const materialsTree = await manager.getMaterialsProperties(modelID, wallId, true);
-    const rawLayers = parseMaterialLayersFromTree(materialsTree);
-    if (rawLayers.length === 0) {
+    const parsed = parseMaterialLayersFromTree(materialsTree);
+    if (parsed.layers.length === 0) {
       continue;
     }
 
+    const wallMatrix = readFlatTransformMatrix(manager, modelID, wallId);
+    const wallCenter = wallMatrix ? translationFromMatrix(wallMatrix) : null;
+    const layerStackUnit = wallMatrix ? layerStackUnitFromMatrix(wallMatrix) : null;
+    const toInteriorUnit =
+      wallCenter && interiorRef
+        ? toInteriorUnitFromWall(wallCenter, interiorRef)
+        : null;
+
+    const orientedLayers = orderWallLayersIndoorToOutdoor(parsed.layers, {
+      layerStackUnit,
+      toInteriorUnit,
+      directionSense: parsed.directionSense,
+    });
+
     const unmatchedMaterials: string[] = [];
-    const wallLayers = rawLayers.map((layer) => {
+    const wallLayers = orientedLayers.map((layer) => {
       const match = matchIfcMaterialName(layer.ifcMaterialName, dbMaterials);
       if (!match.matched) {
         unmatchedMaterials.push(layer.ifcMaterialName);

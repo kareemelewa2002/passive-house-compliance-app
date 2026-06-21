@@ -1,6 +1,7 @@
 export * from "./constants";
 export * from "./types";
 export * from "./core";
+export * from "./magnus";
 export * from "./layers";
 export * from "./hygrothermal";
 export * from "./hygiene";

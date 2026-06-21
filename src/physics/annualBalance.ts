@@ -1,8 +1,10 @@
 import {
   AIR_HEAT_CAPACITY_WH_M3K,
   DAYS_PER_MONTH,
+  GROUND_REDUCTION_FACTOR,
   HEATING_REFERENCE_TEMP_C,
   HOURS_PER_DAY,
+  INTERNAL_HEAT_GAIN_W_M2,
   PASSIVE_HOUSE_COOLING_DEMAND_THRESHOLD_KWH_M2A,
   PASSIVE_HOUSE_HEATING_DEMAND_THRESHOLD_KWH_M2A,
   WH_PER_KWH,
@@ -13,7 +15,7 @@ import {
   resolveIncidentIrradiance,
   fetchWindowTypology,
 } from "./solar";
-import { calculateProjectTotalLoss } from "./project";
+import { calculatePartPerformance } from "./layers";
 import {
   AnnualCoolingDemandResult,
   AnnualEnergyBalanceResult,
@@ -145,16 +147,27 @@ async function fetchWindowParts(
  * Calculates the Annual Space Heating Demand (kWh/m²·a) for a project using
  * the EN ISO 13790 monthly method.
  *
+ * When `ach50` is supplied, the effective infiltration ACH is derived from the
+ * blower-door result using the Passivhaus rule of thumb (n50 / 20), and the
+ * larger of that and the hygienic ACH stored on the project is used:
+ *   n_eff = max(ach50 / 20, project.ventilationAch)
+ *
+ * When `mvhrEfficiency` is supplied it overrides the project's hrv_efficiency
+ * for the MVHR heat-recovery reduction term.
+ *
  * Prerequisites:
  *  - The project must have a `climate_zone_id` set.
- *  - The project must have at least one opaque construction part with layers
- *    so that `calculateProjectTotalLoss` can return a valid HD.
+ *  - The project must have at least one opaque construction part with layers;
+ *    its U-value is used for all opaque envelope components via procedural geometry.
  *
  * Returns a full month-by-month breakdown plus the final specific metric.
  */
 export async function calculateAnnualHeatingDemand(
   projectId: number,
-  db: DatabaseClient
+  db: DatabaseClient,
+  shadingFactorPct = 0,
+  ach50?: number,
+  mvhrEfficiency?: number
 ): Promise<AnnualHeatingDemandResult> {
   const profile = await fetchProjectEnergyProfile(projectId, db);
 
@@ -164,13 +177,72 @@ export async function calculateAnnualHeatingDemand(
     );
   }
 
+  const nEff =
+    ach50 != null
+      ? Math.max(ach50 / 20, profile.ventilationAch)
+      : profile.ventilationAch;
+  const effectiveMvhr = mvhrEfficiency ?? profile.hrvEfficiency;
+
   const hvWPerK = calculateVentilationLossCoefficient(
     profile.interiorVolumeM3,
-    profile.ventilationAch,
-    profile.hrvEfficiency
+    nEff,
+    effectiveMvhr
   );
 
   const windowParts = await fetchWindowParts(projectId, db);
+
+  // ── Procedural shoebox geometry (Fix 1) ────────────────────────────────────
+  // Derive envelope component areas from TFA and interior volume so the result
+  // is independent of the single 12 m² demo wall stored in construction_parts.
+  const assumedHeight = profile.interiorVolumeM3 / profile.treatedFloorAreaM2;
+  const assumedSideLength = Math.sqrt(profile.treatedFloorAreaM2);
+  const roofArea = profile.treatedFloorAreaM2;
+  const floorArea = profile.treatedFloorAreaM2;
+  const windowAreaM2Total = windowParts.reduce((sum, wp) => sum + wp.areaM2, 0);
+  const grossWallArea = assumedSideLength * 4 * assumedHeight;
+  const netWallArea = Math.max(0, grossWallArea - windowAreaM2Total);
+  const totalEnvelopeArea = roofArea + floorArea + netWallArea + windowAreaM2Total;
+
+  // ── Opaque assembly U-value (Fix 2) ──────────────────────────────────────
+  // Get U from the first opaque part's layer assembly; cap at Passivhaus 0.15 W/m²K
+  // only as a fallback when no layers exist.
+  const PASSIVHAUS_U_CAP_W_M2K = 0.15;
+  let opaqueUValue = PASSIVHAUS_U_CAP_W_M2K;
+  const firstOpaquePartRow = await db.get<{ id: number }>(
+    `SELECT id FROM construction_parts
+     WHERE project_id = ? AND window_typology_id IS NULL
+     ORDER BY id ASC LIMIT 1`,
+    [projectId]
+  );
+  if (firstOpaquePartRow) {
+    const opaquePerf = await calculatePartPerformance(firstOpaquePartRow.id, db);
+    opaqueUValue = opaquePerf.uValue;
+  }
+
+  // ── Window heat-loss coefficient precomputed (W/K) ──────────────────────
+  // Σ(Uw_i · A_i) using the ISO 10077 composite Uw for each window part.
+  let windowHdWPerK = 0;
+  for (const wp of windowParts) {
+    if (!wp.windowTypologyId) continue;
+    const typology = await fetchWindowTypology(wp.windowTypologyId, db);
+    if (!typology) continue;
+    const lSpacerM = 4 * Math.sqrt(wp.areaM2);
+    const uw =
+      (1 - typology.frameFraction) * typology.uGlazing +
+      typology.frameFraction * typology.uFrame +
+      (typology.psiSpacer * lSpacerM) / wp.areaM2;
+    windowHdWPerK += uw * wp.areaM2;
+  }
+
+  // ── Diagnostic audit log ─────────────────────────────────────────────────
+  console.log("📐 ENVELOPE AUDIT (heating):");
+  console.log("  Net Wall Area:", netWallArea.toFixed(2), "m²");
+  console.log("  Roof Area:", roofArea.toFixed(2), "m²");
+  console.log("  Floor Area:", floorArea.toFixed(2), "m²");
+  console.log("  Window Area:", windowAreaM2Total.toFixed(2), "m²");
+  console.log("  Total Envelope Area:", totalEnvelopeArea.toFixed(2), "m²");
+  console.log("  Applied Opaque U-Value:", opaqueUValue.toFixed(4), "W/m²K");
+  console.log("  Window HD:", windowHdWPerK.toFixed(3), "W/K");
 
   const monthlyResults: MonthlyEnergyBalance[] = [];
   let totalAnnualKwh = 0;
@@ -203,17 +275,14 @@ export async function calculateAnnualHeatingDemand(
       continue;
     }
 
-    // --- Transmission losses ---
-    // HD is in W/K; multiply by ΔT (K) and hours to get Wh, then convert to kWh.
-    // Scale HD to treated floor area when modeled envelope area is smaller (demo wall only).
-    const projectLoss = await calculateProjectTotalLoss(projectId, db, profile.indoorTin, avgTout);
-    const areaScale =
-      projectLoss.totalAreaM2 > 0
-        ? profile.treatedFloorAreaM2 / projectLoss.totalAreaM2
-        : 1;
-    const hdWPerK = projectLoss.totalHdWPerK * areaScale;
-    const transmissionLossWh = hdWPerK * deltaT * hoursInMonth;
-    const transmissionLossKwh = transmissionLossWh / WH_PER_KWH;
+    // --- Transmission losses (procedural geometry) ---
+    // Each envelope component uses the opaque assembly U-value.
+    // Floor heat loss is reduced by the ISO 13790 §7.2.1 ground factor b = 0.6.
+    const wallLossWh    = opaqueUValue * netWallArea * deltaT * hoursInMonth;
+    const roofLossWh    = opaqueUValue * roofArea    * deltaT * hoursInMonth;
+    const floorLossWh   = opaqueUValue * floorArea   * GROUND_REDUCTION_FACTOR * deltaT * hoursInMonth;
+    const windowLossWh  = windowHdWPerK              * deltaT * hoursInMonth;
+    const transmissionLossKwh = (wallLossWh + roofLossWh + floorLossWh + windowLossWh) / WH_PER_KWH;
 
     // --- Ventilation losses ---
     const ventilationLossWh = hvWPerK * deltaT * hoursInMonth;
@@ -222,6 +291,7 @@ export async function calculateAnnualHeatingDemand(
     const totalLossKwh = transmissionLossKwh + ventilationLossKwh;
 
     // --- Solar gains (windows only) ---
+    const shadingMultiplier = 1 - Math.max(0, Math.min(100, shadingFactorPct)) / 100;
     let solarGainWh = 0;
     for (const wp of windowParts) {
       if (!wp.windowTypologyId || !climate) continue;
@@ -233,14 +303,19 @@ export async function calculateAnnualHeatingDemand(
         false
       );
       const { qSolarW } = calculateSolarHeatGain(wp.areaM2, typology, iIncident);
-      solarGainWh += qSolarW * hoursInMonth;
+      solarGainWh += qSolarW * hoursInMonth * shadingMultiplier;
     }
     const solarGainKwh = solarGainWh / WH_PER_KWH;
 
     // --- Internal gains ---
+    // Fall back to the ISO 13790 standard 2.1 W/m² when the project row has no value set.
+    const effectiveIhgWPerM2 =
+      profile.internalHeatGainsWPerM2 > 0
+        ? profile.internalHeatGainsWPerM2
+        : INTERNAL_HEAT_GAIN_W_M2;
     const internalGainWh = calculateInternalGains(
       profile.treatedFloorAreaM2,
-      profile.internalHeatGainsWPerM2,
+      effectiveIhgWPerM2,
       days
     );
     const internalGainKwh = internalGainWh / WH_PER_KWH;
@@ -312,12 +387,21 @@ export function calculateCoolingUtilizationFactor(
  * Calculates the Annual Space Cooling Demand (kWh/m²·a) for a project
  * using the ISO 13790 monthly method (inverted for cooling).
  *
+ * When `ach50` is supplied the effective infiltration ACH is derived via the
+ * Passivhaus rule of thumb (n50 / 20) and combined with the hygienic ACH:
+ *   n_eff = max(ach50 / 20, project.ventilationAch)
+ *
+ * When `mvhrEfficiency` is supplied it overrides the project's hrv_efficiency.
+ *
  * A month contributes cooling demand only when avg_tout > coolingSetpointC.
  * Net monthly cooling demand = QGain − (ηc · QLoss).
  */
 export async function calculateAnnualCoolingDemand(
   projectId: number,
-  db: DatabaseClient
+  db: DatabaseClient,
+  shadingFactorPct = 0,
+  ach50?: number,
+  mvhrEfficiency?: number
 ): Promise<AnnualCoolingDemandResult> {
   const profile = await fetchProjectEnergyProfile(projectId, db);
 
@@ -327,13 +411,68 @@ export async function calculateAnnualCoolingDemand(
     );
   }
 
+  const nEff =
+    ach50 != null
+      ? Math.max(ach50 / 20, profile.ventilationAch)
+      : profile.ventilationAch;
+  const effectiveMvhr = mvhrEfficiency ?? profile.hrvEfficiency;
+
   const hvWPerK = calculateVentilationLossCoefficient(
     profile.interiorVolumeM3,
-    profile.ventilationAch,
-    profile.hrvEfficiency
+    nEff,
+    effectiveMvhr
   );
 
   const windowParts = await fetchWindowParts(projectId, db);
+
+  // ── Procedural shoebox geometry (Fix 1, cooling path) ─────────────────────
+  const coolingAssumedHeight = profile.interiorVolumeM3 / profile.treatedFloorAreaM2;
+  const coolingAssumedSideLength = Math.sqrt(profile.treatedFloorAreaM2);
+  const coolingRoofArea = profile.treatedFloorAreaM2;
+  const coolingFloorArea = profile.treatedFloorAreaM2;
+  const coolingWindowAreaM2Total = windowParts.reduce((sum, wp) => sum + wp.areaM2, 0);
+  const coolingGrossWallArea = coolingAssumedSideLength * 4 * coolingAssumedHeight;
+  const coolingNetWallArea = Math.max(0, coolingGrossWallArea - coolingWindowAreaM2Total);
+  const coolingTotalEnvelopeArea =
+    coolingRoofArea + coolingFloorArea + coolingNetWallArea + coolingWindowAreaM2Total;
+
+  // ── Opaque assembly U-value (Fix 2, cooling path) ─────────────────────────
+  const COOLING_PASSIVHAUS_U_CAP_W_M2K = 0.15;
+  let coolingOpaqueUValue = COOLING_PASSIVHAUS_U_CAP_W_M2K;
+  const coolingFirstOpaquePartRow = await db.get<{ id: number }>(
+    `SELECT id FROM construction_parts
+     WHERE project_id = ? AND window_typology_id IS NULL
+     ORDER BY id ASC LIMIT 1`,
+    [projectId]
+  );
+  if (coolingFirstOpaquePartRow) {
+    const coolingOpaquePerf = await calculatePartPerformance(coolingFirstOpaquePartRow.id, db);
+    coolingOpaqueUValue = coolingOpaquePerf.uValue;
+  }
+
+  // ── Window HD for natural cooling (W/K) ──────────────────────────────────
+  let coolingWindowHdWPerK = 0;
+  for (const wp of windowParts) {
+    if (!wp.windowTypologyId) continue;
+    const typology = await fetchWindowTypology(wp.windowTypologyId, db);
+    if (!typology) continue;
+    const lSpacerM = 4 * Math.sqrt(wp.areaM2);
+    const uw =
+      (1 - typology.frameFraction) * typology.uGlazing +
+      typology.frameFraction * typology.uFrame +
+      (typology.psiSpacer * lSpacerM) / wp.areaM2;
+    coolingWindowHdWPerK += uw * wp.areaM2;
+  }
+
+  // ── Diagnostic audit log ─────────────────────────────────────────────────
+  console.log("📐 ENVELOPE AUDIT (cooling):");
+  console.log("  Net Wall Area:", coolingNetWallArea.toFixed(2), "m²");
+  console.log("  Roof Area:", coolingRoofArea.toFixed(2), "m²");
+  console.log("  Floor Area:", coolingFloorArea.toFixed(2), "m²");
+  console.log("  Window Area:", coolingWindowAreaM2Total.toFixed(2), "m²");
+  console.log("  Total Envelope Area:", coolingTotalEnvelopeArea.toFixed(2), "m²");
+  console.log("  Applied Opaque U-Value:", coolingOpaqueUValue.toFixed(4), "W/m²K");
+  console.log("  Window HD:", coolingWindowHdWPerK.toFixed(3), "W/K");
 
   const monthlyResults: MonthlyCoolingBalance[] = [];
   let totalAnnualKwh = 0;
@@ -367,13 +506,14 @@ export async function calculateAnnualCoolingDemand(
     }
 
     // --- Natural cooling via transmission (heat escaping through envelope) ---
-    const projectLoss = await calculateProjectTotalLoss(projectId, db, profile.coolingSetpointC, avgTout);
-    const areaScale =
-      projectLoss.totalAreaM2 > 0
-        ? profile.treatedFloorAreaM2 / projectLoss.totalAreaM2
-        : 1;
-    const hdWPerK = projectLoss.totalHdWPerK * areaScale;
-    const transmissionLossKwh = (hdWPerK * deltaTCooling * hoursInMonth) / WH_PER_KWH;
+    // Uses procedural shoebox geometry; floor reduction factor b=0.6 also applies
+    // in summer because the ground provides a cooler heat sink.
+    const coolingWallLossWh   = coolingOpaqueUValue * coolingNetWallArea * deltaTCooling * hoursInMonth;
+    const coolingRoofLossWh   = coolingOpaqueUValue * coolingRoofArea    * deltaTCooling * hoursInMonth;
+    const coolingFloorLossWh  = coolingOpaqueUValue * coolingFloorArea   * GROUND_REDUCTION_FACTOR * deltaTCooling * hoursInMonth;
+    const coolingWindowLossWh = coolingWindowHdWPerK                     * deltaTCooling * hoursInMonth;
+    const transmissionLossKwh =
+      (coolingWallLossWh + coolingRoofLossWh + coolingFloorLossWh + coolingWindowLossWh) / WH_PER_KWH;
 
     // --- Natural cooling via ventilation ---
     const ventilationLossKwh = (hvWPerK * deltaTCooling * hoursInMonth) / WH_PER_KWH;
@@ -381,6 +521,7 @@ export async function calculateAnnualCoolingDemand(
     const totalLossKwh = transmissionLossKwh + ventilationLossKwh;
 
     // --- Solar gains (windows only) ---
+    const shadingMultiplier = 1 - Math.max(0, Math.min(100, shadingFactorPct)) / 100;
     let solarGainWh = 0;
     for (const wp of windowParts) {
       if (!wp.windowTypologyId || !climate) continue;
@@ -392,14 +533,19 @@ export async function calculateAnnualCoolingDemand(
         false
       );
       const { qSolarW } = calculateSolarHeatGain(wp.areaM2, typology, iIncident);
-      solarGainWh += qSolarW * hoursInMonth;
+      solarGainWh += qSolarW * hoursInMonth * shadingMultiplier;
     }
     const solarGainKwh = solarGainWh / WH_PER_KWH;
 
-    // --- Internal gains ---
+    // --- Internal gains (IHG adds heat — increases cooling load) ---
+    // Fall back to the ISO 13790 standard 2.1 W/m² when the project row has no value set.
+    const effectiveIhgWPerM2 =
+      profile.internalHeatGainsWPerM2 > 0
+        ? profile.internalHeatGainsWPerM2
+        : INTERNAL_HEAT_GAIN_W_M2;
     const internalGainWh = calculateInternalGains(
       profile.treatedFloorAreaM2,
-      profile.internalHeatGainsWPerM2,
+      effectiveIhgWPerM2,
       days
     );
     const internalGainKwh = internalGainWh / WH_PER_KWH;
@@ -446,14 +592,20 @@ export async function calculateAnnualCoolingDemand(
 /**
  * Runs the full annual energy balance for a project — both heating and cooling —
  * and returns a combined result including the composite specific total demand.
+ *
+ * Optional `ach50` and `mvhrEfficiency` override the ventilation parameters
+ * stored on the project row (see `calculateAnnualHeatingDemand` for details).
  */
 export async function calculateProjectEnergyBalance(
   projectId: number,
-  db: DatabaseClient
+  db: DatabaseClient,
+  shadingFactorPct = 0,
+  ach50?: number,
+  mvhrEfficiency?: number
 ): Promise<AnnualEnergyBalanceResult> {
   const [heating, cooling] = await Promise.all([
-    calculateAnnualHeatingDemand(projectId, db),
-    calculateAnnualCoolingDemand(projectId, db),
+    calculateAnnualHeatingDemand(projectId, db, shadingFactorPct, ach50, mvhrEfficiency),
+    calculateAnnualCoolingDemand(projectId, db, shadingFactorPct, ach50, mvhrEfficiency),
   ]);
   const specificTotal =
     heating.specificDemandKwhPerM2a + cooling.specificDemandKwhPerM2a;

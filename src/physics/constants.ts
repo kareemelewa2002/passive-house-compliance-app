@@ -80,6 +80,9 @@ export const ORIENTATION_NORTH_DEG = 0;
 // Annual Energy Balance — EN ISO 13790 constants
 // ---------------------------------------------------------------------------
 
+/** Air volumetric heat capacity (J/m³·K). Equal to AIR_HEAT_CAPACITY_WH_M3K × 3600. */
+export const AIR_HEAT_CAPACITY_J_M3K = 1200;
+
 /** Air volumetric heat capacity (Wh/m³·K). Used in ventilation loss: Hv = V·n·0.33·(1−ηHRV). */
 export const AIR_HEAT_CAPACITY_WH_M3K = 0.33;
 
@@ -106,3 +109,17 @@ export const COOLING_SETPOINT_C = 25.0;
 
 /** Passive House specific cooling demand threshold (kWh/m²·a). */
 export const PASSIVE_HOUSE_COOLING_DEMAND_THRESHOLD_KWH_M2A = 15.0;
+
+/**
+ * EN ISO 13790 §9: Standard combined internal heat gains from occupants and
+ * appliances (W per m² of treated floor area). Used as a fallback default when
+ * the project record has internal_heat_gains_w_m2 = 0.
+ */
+export const INTERNAL_HEAT_GAIN_W_M2 = 2.1;
+
+/**
+ * ISO 13790 §7.2.1: Reduction factor b for floor-to-ground transmission.
+ * Accounts for the lower effective temperature difference between the heated
+ * space and the ground compared to the external air.
+ */
+export const GROUND_REDUCTION_FACTOR = 0.6;

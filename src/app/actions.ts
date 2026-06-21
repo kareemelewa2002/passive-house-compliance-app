@@ -10,7 +10,7 @@ import {
   PASSIVE_HOUSE_COOLING_DEMAND_THRESHOLD_KWH_M2A,
   PASSIVE_HOUSE_HEATING_DEMAND_THRESHOLD_KWH_M2A,
 } from "../physics/index";
-import { SUMMER_LAG_MIN_HOURS, SUMMER_MASS_MIN_J_PER_M2K } from "../physics/constants";
+import { R_SE_WALL_VERTICAL, SUMMER_LAG_MIN_HOURS, SUMMER_MASS_MIN_J_PER_M2K } from "../physics/constants";
 import {
   applySimulationProjectUpdate,
   fetchClimateDesignTemps,
@@ -40,8 +40,20 @@ export interface SimulationPayload {
   indoorRhPct: number;
   windowTypologyId?: number;
   windowAreaM2?: number;
+  shadingFactorPct?: number;
   wallLayers: WallLayerPayload[];
+  /** Blower-door airtightness at 50 Pa (ACH). Effective infiltration = ach50 / 20. */
+  ach50?: number;
+  /** MVHR heat-recovery efficiency (0–1). Overrides hrv_efficiency from the project row. */
+  mvhrEfficiency?: number;
+  /**
+   * When true, R_se is set to 0 (m²K/W) instead of the standard 0.04 to model
+   * severe microclimate / wind-driven rain exposure (EN ISO 6946 severe condition).
+   */
+  isSevereMicroclimate?: boolean;
 }
+
+export type CertificationLevel = "year-round" | "winter" | "summer" | "non-compliant";
 
 export interface SimulationKpis {
   annualHeatingKwhPerM2a: number;
@@ -70,6 +82,9 @@ export interface SimulationKpis {
   coolingSuggestions?: string[];
   hygieneSuggestions?: string[];
   summerSuggestions?: string[];
+  certificationLevel: CertificationLevel;
+  certificationTitle: string;
+  certificationMessage: string;
 }
 
 export interface SimulationCompliance {
@@ -93,6 +108,8 @@ export interface SimulationChartPoint {
   thicknessMm: number | null;
   vaporPressurePa?: number;
   saturationPressurePa?: number;
+  /** Local dew point temperature (°C) derived from Magnus inversion of the per-interface Glaser vapor pressure. */
+  dewPointTemp?: number;
 }
 
 export interface SimulationResult {
@@ -180,13 +197,27 @@ export async function getMaterialsAction(): Promise<
 }
 
 export async function fetchAllMaterialsAction(): Promise<
-  Array<{ id: number; name: string; type: string }>
+  Array<{
+    id: number;
+    name: string;
+    type: string;
+    costPerM3: number | null;
+    carbonPerM3: number | null;
+  }>
 > {
   const db = getDb();
-  return db.all<{ id: number; name: string; type: string }>(
+  return db.all<{
+    id: number;
+    name: string;
+    type: string;
+    costPerM3: number | null;
+    carbonPerM3: number | null;
+  }>(
     `SELECT
        id,
        name,
+       cost_per_m3 AS costPerM3,
+       embodied_carbon_kg_co2e_per_m3 AS carbonPerM3,
        CASE
          WHEN LOWER(name) LIKE '%wool%'
            OR LOWER(name) LIKE '%insulation%'
@@ -255,26 +286,29 @@ export async function runSimulationAction(
   const partId = await fetchFirstOpaquePartWithLayers(1);
   const indoorTin = 20;
   const summerTin = 25;
+  const rSe = payload.isSevereMicroclimate ? 0 : R_SE_WALL_VERTICAL;
 
   const [energyBalance, chartNodes, winterHealth, summerHealth, opaqueWall] =
     await Promise.all([
-      calculateProjectEnergyBalance(1, db),
+      calculateProjectEnergyBalance(1, db, payload.shadingFactorPct ?? 0, payload.ach50, payload.mvhrEfficiency),
       getTemperatureProfileChartData(
         partId,
         db,
         indoorTin,
         selectedMonthTout,
-        payload.indoorRhPct
+        payload.indoorRhPct,
+        rSe
       ),
       getWinterHealth(
         partId,
         db,
         indoorTin,
         selectedMonthTout,
-        payload.indoorRhPct
+        payload.indoorRhPct,
+        rSe
       ),
       getSummerHealth(partId, db, summerTin, designSummerTout),
-      calculatePartPerformance(partId, db),
+      calculatePartPerformance(partId, db, rSe),
     ]);
 
   // Already kWh/m²·a from annual balance (one division by TFA there only).
@@ -428,6 +462,38 @@ export async function runSimulationAction(
   const hygieneFailed = !winterHealth.hygiene.isHygieneSafe;
   const summerFailed = !summerHealth.compliant;
 
+  const passesWinter = !heatingFailed;
+  const passesSummer =
+    !coolingFailed &&
+    summerHealth.thermalLagHours >= 10 &&
+    winterHealth.hygiene.isHygieneSafe;
+
+  let certificationLevel: CertificationLevel;
+  let certificationTitle: string;
+  let certificationMessage: string;
+
+  if (passesWinter && passesSummer) {
+    certificationLevel = "year-round";
+    certificationTitle = "True Year-Round Passivhaus";
+    certificationMessage =
+      "YES. This envelope complies with Passivhaus standards for both heating and cooling seasons.";
+  } else if (passesWinter && !passesSummer) {
+    certificationLevel = "winter";
+    certificationTitle = "Seasonal: Winter-Only Passivhaus";
+    certificationMessage =
+      "PARTIAL. This envelope meets winter heating targets but fails summer overheating/health criteria.";
+  } else if (!passesWinter && passesSummer) {
+    certificationLevel = "summer";
+    certificationTitle = "Seasonal: Summer-Only Passivhaus";
+    certificationMessage =
+      "PARTIAL. This envelope is optimized for summer cooling but fails winter heat retention targets.";
+  } else {
+    certificationLevel = "non-compliant";
+    certificationTitle = "Non-Compliant";
+    certificationMessage =
+      "NO. This envelope fails both seasonal Passivhaus performance targets.";
+  }
+
   const heatingSuggestions = heatingFailed
     ? heatingTransmissionLossKwh > heatingVentilationLossKwh
       ? [
@@ -446,12 +512,15 @@ export async function runSimulationAction(
   const coolingSolarDominated =
     coolingSolarGainKwh > coolingInternalGainKwh &&
     coolingSolarGainKwh > coolingTransmissionLossKwh + coolingVentilationLossKwh;
+  const shadingPct = payload.shadingFactorPct ?? 0;
   const coolingSuggestions =
     coolingFailed && (windowArea > 20 || coolingSolarDominated)
       ? [
-          `Suggestion: Massive solar heat gain detected. Reduce window area (Current: ${windowArea.toFixed(
-            1
-          )}m²) or shift orientation away from East/West.`,
+          `Suggestion: Massive solar heat gain detected. ${
+            shadingPct < 50
+              ? `Increase External Shading Factor above 50% (currently ${shadingPct.toFixed(0)}%) or r`
+              : "R"
+          }educe window area (Current: ${windowArea.toFixed(1)}m²) or shift orientation away from East/West.`,
         ]
       : undefined;
 
@@ -464,11 +533,10 @@ export async function runSimulationAction(
       : undefined;
 
   const actualMassMJ = summerHealth.heatAccumulationJPerM2K / 1_000_000;
+  const targetMassMJ = SUMMER_MASS_MIN_J_PER_M2K / 1_000_000;
   const summerSuggestions = summerFailed
     ? [
-        `Suggestion: Insufficient thermal mass to buffer daytime heat. Consider swapping lightweight interior layers for high-density materials like concrete (Target mass > 0.5 MJ/m²K, Current: ${actualMassMJ.toFixed(
-          2
-        )}).`,
+        `Suggestion: Insufficient thermal mass to buffer daytime heat. Consider swapping lightweight interior layers for high-density materials like concrete (Target mass > ${targetMassMJ.toFixed(2)} MJ/m²K, Current: ${actualMassMJ.toFixed(2)} MJ/m²K).`,
       ]
     : undefined;
 
@@ -500,6 +568,9 @@ export async function runSimulationAction(
     coolingSuggestions,
     hygieneSuggestions,
     summerSuggestions,
+    certificationLevel,
+    certificationTitle,
+    certificationMessage,
   };
 
   const chartData: SimulationChartPoint[] = chartNodes.map((node) => ({
@@ -514,6 +585,7 @@ export async function runSimulationAction(
     thicknessMm: node.thicknessMm,
     vaporPressurePa: node.vaporPressurePa,
     saturationPressurePa: node.saturationPressurePa,
+    dewPointTemp: node.dewPointTemp,
   }));
 
   const monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

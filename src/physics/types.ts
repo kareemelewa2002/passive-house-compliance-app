@@ -164,6 +164,12 @@ export interface TemperatureProfileChartNode {
   vaporPressurePa?: number;
   /** Glaser saturation vapor pressure at interface temperature (Pa). */
   saturationPressurePa?: number;
+  /**
+   * Local dew point temperature at this interface (°C), computed by inverting
+   * the Magnus formula on the local Glaser vapor pressure p_v.
+   * Varies through the wall because p_v drops across materials with differing μ.
+   */
+  dewPointTemp?: number;
 }
 
 export interface WallSectionLayer {

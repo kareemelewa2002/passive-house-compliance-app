@@ -1,13 +1,11 @@
 import {
   DEFAULT_INDOOR_RH_PCT,
-  GLASER_MAGNUS_A,
-  GLASER_MAGNUS_B,
-  GLASER_MAGNUS_BASE_PA,
   OUTDOOR_RH_WINTER,
   R_SE_WALL_VERTICAL,
   R_SI_WALL_VERTICAL,
 } from "./constants";
 import { calculateDewPoint, checkCondensationRisk } from "./hygrothermal";
+import { partialVaporPressurePa, saturationVaporPressurePa } from "./magnus";
 import {
   GlaserInterfaceNode,
   GlaserResult,
@@ -24,13 +22,7 @@ export interface GlaserLayerInput {
 
 /** Saturation vapor pressure for Glaser (EN ISO 13788 Magnus constants). */
 export function glaserSaturationVaporPressure(tempC: number): number {
-  if (!Number.isFinite(tempC)) {
-    throw new Error("Temperature must be a finite number (°C).");
-  }
-  return (
-    GLASER_MAGNUS_BASE_PA *
-    Math.exp((GLASER_MAGNUS_A * tempC) / (tempC + GLASER_MAGNUS_B))
-  );
+  return saturationVaporPressurePa(tempC, "glaser");
 }
 
 function defaultMu(mu: number | null | undefined): number {
@@ -102,7 +94,7 @@ export function runGlaserAnalysis(
     throw new Error("Indoor RH must be between 0 (exclusive) and 100 (%).");
   }
 
-  const pInPa = glaserSaturationVaporPressure(tin) * (indoorRhPct / 100);
+  const pInPa = partialVaporPressurePa(tin, indoorRhPct, "glaser");
   const pOutPa = glaserSaturationVaporPressure(tout) * OUTDOOR_RH_WINTER;
 
   const layerSdValues = layers.map((layer) => layer.mu * layer.thickness_m);

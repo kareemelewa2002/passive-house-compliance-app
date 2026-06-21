@@ -15,7 +15,11 @@ CREATE TABLE IF NOT EXISTS materials (
     OR vapor_diffusion_resistance_mu >= 1
   ),
   -- Hex color string (e.g. '#FFCC80') used for UI layer rendering. NULL = no color assigned.
-  color_hex TEXT
+  color_hex TEXT,
+  -- Estimated material cost (USD/m³). NULL = not yet assigned.
+  cost_per_m3 REAL DEFAULT NULL,
+  -- Embodied carbon (kg CO₂e/m³). Negative values indicate carbon sequestration. NULL = not yet assigned.
+  embodied_carbon_kg_co2e_per_m3 REAL DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS projects (
